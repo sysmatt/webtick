@@ -1,34 +1,153 @@
 <?php
-// Dynamically fetch CUPS printers
-$printers = [];
-exec('lpstat -a 2>/dev/null', $lp_out);
-foreach ($lp_out as $line) {
-    if (preg_match('/^(\S+)\s+accepting/', $line, $m)) {
-        $printers[] = $m[1];
-    }
-}
-if (empty($printers)) {
-    $printers = ['citizen-raw'];
+require __DIR__ . '/lib.php';
+
+function h($s): string { return htmlspecialchars((string)$s, ENT_QUOTES); }
+
+// ── Resolve ticket type ──────────────────────────────────────────
+// ?type=x   → pinned: only this type, no selector
+// ?select=x → selector shown, x pre-selected
+// neither   → selector shown, default type
+$pinned = isset($_GET['type']);
+try {
+    global_config();
+    $type_id = $pinned ? (string)$_GET['type'] : (string)($_GET['select'] ?? default_type_id());
+    $T = load_type($type_id);
+    $type_list = $pinned ? [] : list_types();
+} catch (ConfigError $e) {
+    http_response_code(404);
+    ?><!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><title>WebTick — Error</title>
+<style>body{font-family:system-ui,sans-serif;background:#0d1117;color:#e6edf3;padding:40px}
+.err{max-width:640px;margin:auto;background:#1c2128;border:1px solid #f85149;border-radius:8px;padding:20px 24px}
+h1{font-size:18px;color:#f85149;margin:0 0 8px}a{color:#58a6ff}</style></head>
+<body><div class="err"><h1>WebTick configuration error</h1><p><?= h($e->getMessage()) ?></p>
+<?php if (!$pinned): ?><p><a href="?">Back to default ticket type</a></p><?php endif; ?></div></body></html>
+<?php
+    exit;
 }
 
-$font_options = [
-    ''                    => '— Native ESC/POS —',
-    'liberation-sans'     => 'Liberation Sans',
-    'liberation-sans-bold'=> 'Liberation Sans Bold',
-    'liberation-mono'     => 'Liberation Mono',
-    'liberation-mono-bold'=> 'Liberation Mono Bold',
-    'liberation-serif'    => 'Liberation Serif',
-    'liberation-serif-bold'=>'Liberation Serif Bold',
-    'ubuntu'              => 'Ubuntu',
-    'ubuntu-bold'         => 'Ubuntu Bold',
-    'ubuntu-mono'         => 'Ubuntu Mono',
+$F = $T['fields'];
+
+// Field helpers
+function mode(string $k): string { global $F; return $F[$k]['mode']; }
+function shown(string ...$keys): bool {
+    foreach ($keys as $k) if (mode($k) !== 'hidden') return true;
+    return false;
+}
+function val(string $k) { global $F; return $F[$k]['value']; }
+function lbl(string $k): string {
+    global $F;
+    return h($F[$k]['label']) . (mode($k) === 'locked' ? ' <span class="lock" title="Set by ticket type">🔒</span>' : '');
+}
+function ph(string $k): string { global $F; return h($F[$k]['placeholder']); }
+// readonly for text inputs; disabled for everything else
+function lock_attr(string $k, bool $text = false): string {
+    if (mode($k) !== 'locked') return '';
+    return $text ? ' readonly class="locked"' : ' disabled';
+}
+function checked(string $k): string { return val($k) ? ' checked' : ''; }
+function sel($a, $b): string { return (string)$a === (string)$b ? ' selected' : ''; }
+
+function range_input(string $k, string $ctrl_id = ''): void {
+    if (mode($k) === 'hidden') return;
+    $f = FIELDS[$k]; ?>
+    <div class="size-control<?= mode($k) === 'locked' ? ' locked' : '' ?>"<?= $ctrl_id ? ' id="' . $ctrl_id . '"' : '' ?>>
+      <?= mode($k) === 'locked' ? '<span class="lock" title="Set by ticket type">🔒</span>' : '' ?>
+      <input type="range" id="<?= $k ?>" name="<?= $k ?>" min="<?= $f['min'] ?>" max="<?= $f['max'] ?>" value="<?= h(val($k)) ?>"<?= lock_attr($k) ?>>
+      <span class="size-val" id="<?= $k ?>-val"><?= h(val($k)) ?></span>
+    </div>
+<?php }
+
+function font_select(string $k): void {
+    if (mode($k) === 'hidden') return; ?>
+    <select id="<?= $k ?>" name="<?= $k ?>"<?= lock_attr($k) ?>>
+      <?php foreach (FONT_LABELS as $fk => $fl): ?>
+      <option value="<?= h($fk) ?>"<?= sel($fk, val($k)) ?>><?= h($fl) ?></option>
+      <?php endforeach; ?>
+    </select>
+<?php }
+
+function toggle(string $k): void {
+    if (mode($k) === 'hidden') return; ?>
+    <div class="field">
+      <label class="toggle-label<?= mode($k) === 'locked' ? ' locked' : '' ?>">
+        <input type="checkbox" id="<?= $k ?>" name="<?= $k ?>"<?= checked($k) ?><?= lock_attr($k) ?>>
+        <span class="toggle-switch"></span>
+        <span class="toggle-text"><?= lbl($k) ?></span>
+      </label>
+    </div>
+<?php }
+
+// Text/textarea field with optional size slider + font select (header/title/body)
+function text_block(string $k, string $sizeKey = '', string $ttfKey = ''): void {
+    $keys = array_filter([$k, $sizeKey, $ttfKey]);
+    if (!shown(...$keys)) return;
+    $isArea = FIELDS[$k]['kind'] === 'textarea'; ?>
+    <div class="field">
+      <div class="field-label-row">
+        <label for="<?= $k ?>"><?= lbl($k) ?></label>
+        <?php if ($sizeKey) range_input($sizeKey, $sizeKey . '-ctrl'); ?>
+      </div>
+      <?php if ($sizeKey && $ttfKey && shown($sizeKey)): ?>
+      <span class="native-hint" id="<?= $sizeKey ?>-hint">Size ignored with native ESC/POS font</span>
+      <?php endif; ?>
+      <?php if ($ttfKey) font_select($ttfKey); ?>
+      <?php if (shown($k)): ?>
+        <?php if ($isArea): ?>
+      <textarea id="<?= $k ?>" name="<?= $k ?>" rows="5" placeholder="<?= ph($k) ?>"<?= lock_attr($k, true) ?>><?= h(val($k)) ?></textarea>
+        <?php else: ?>
+      <input type="text" id="<?= $k ?>" name="<?= $k ?>" placeholder="<?= ph($k) ?>" autocomplete="off" value="<?= h(val($k)) ?>"<?= lock_attr($k, true) ?>>
+        <?php endif; ?>
+      <?php endif; ?>
+    </div>
+<?php }
+
+// Data handed to the page's JavaScript
+$cfg = global_config();
+$js_assets = ['logo' => null, 'images' => []];
+if ($T['assets']['logo']) {
+    $js_assets['logo'] = [
+        'path' => $T['assets']['logo']['path'],
+        'name' => $T['assets']['logo']['name'],
+        'url'  => 'asset.php?type=' . rawurlencode($T['id']) . '&field=logo',
+    ];
+}
+foreach ($T['assets']['images'] as $i => $a) {
+    $js_assets['images'][] = [
+        'path' => $a['path'],
+        'name' => $a['name'],
+        'url'  => 'asset.php?type=' . rawurlencode($T['id']) . '&field=images&i=' . $i,
+    ];
+}
+$js_fields = [];
+foreach ($F as $k => $f) $js_fields[$k] = ['mode' => $f['mode'], 'value' => $f['value']];
+$WEBTICK = [
+    'type'    => $T['id'],
+    'fields'  => $js_fields,
+    'assets'  => $js_assets,
+    'fonts'   => FONT_MAP,
+    'tool'    => $cfg['tool_python'] . ' ' . $cfg['tool_script'],
+    'formats' => [
+        'DATE'      => $cfg['date_format'],
+        'TIME'      => $cfg['time_format'],
+        'TIMESTAMP' => $cfg['timestamp_format'],
+    ],
 ];
+
+$printers = list_printers();
+if (!in_array(val('dest'), $printers, true)) array_unshift($printers, val('dest'));
+
+$sec_content = shown('header','hsize','headerttf','title','tsize','titlettf','body','size','bodyttf',
+                     'trailer','qrdata','qrsize','logo','logosize','images','imagesep','imagename');
+$sec_typo    = shown('center', 'new_text_render');
+$sec_hw      = shown('dest', 'pixwidth', 'impl', 'landscape');
+$sec_finish  = shown('cut', 'beep', 'eject');
 ?><!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>WebTick</title>
+<title>WebTick — <?= h($T['label']) ?></title>
 <style>
 :root {
     --bg:        #0d1117;
@@ -837,6 +956,84 @@ input[type=file]::file-selector-button {
     .app-header { padding: 0 16px; }
     .form-body { padding: 14px; }
 }
+
+/* ── Ticket types: locked fields & type selector ─────────────── */
+.lock {
+    font-size: 11px;
+    margin-left: 4px;
+    text-transform: none;
+    letter-spacing: 0;
+    opacity: 0.85;
+}
+input.locked,
+textarea.locked,
+select:disabled {
+    color: var(--muted);
+    background: var(--card);
+    border-style: dashed;
+    cursor: not-allowed;
+}
+input.locked:focus,
+textarea.locked:focus {
+    border-color: var(--border);
+    box-shadow: none;
+}
+.size-control.locked input { cursor: not-allowed; opacity: 0.6; }
+.toggle-label.locked { cursor: not-allowed; opacity: 0.7; }
+.asset-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--card);
+    border: 1px dashed var(--border);
+    border-radius: 4px;
+    padding: 4px 8px;
+    font-size: 11px;
+    color: var(--muted);
+    font-family: 'Courier New', Courier, monospace;
+}
+.asset-list { display: flex; flex-direction: column; gap: 4px; }
+.type-select {
+    width: auto;
+    min-width: 180px;
+    padding: 4px 10px;
+    font-size: 12px;
+    border-radius: 20px;
+    background: var(--card);
+    cursor: pointer;
+}
+.type-name {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+    padding: 4px 10px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+}
+
+/* ── Preview: logo & images ─────────────────────────────────── */
+.r-img {
+    display: flex;
+    justify-content: center;
+    padding: 4px 0;
+}
+.r-img img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    filter: grayscale(1) contrast(1.15);
+}
+.r-imgsep {
+    height: 4px;
+    background: var(--receipt-text);
+    margin: 8px 0 4px;
+}
+.r-imgname {
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 11px;
+    padding: 2px 0;
+}
 </style>
 </head>
 <body>
@@ -850,9 +1047,18 @@ input[type=file]::file-selector-button {
     </div>
   </div>
   <div class="header-right">
+    <?php if ($pinned): ?>
+    <span class="type-name"><?= h($T['label']) ?></span>
+    <?php else: ?>
+    <select class="type-select" id="type-select" title="Ticket type">
+      <?php foreach ($type_list as $tid => $tlabel): ?>
+      <option value="<?= h($tid) ?>"<?= sel($tid, $T['id']) ?>><?= h($tlabel) ?></option>
+      <?php endforeach; ?>
+    </select>
+    <?php endif; ?>
     <div class="printer-pill">
       <div class="printer-dot" id="printer-dot"></div>
-      <span id="active-printer-name">Loading...</span>
+      <span id="active-printer-name"><?= h(val('dest')) ?></span>
     </div>
   </div>
 </header>
@@ -863,6 +1069,7 @@ input[type=file]::file-selector-button {
   <div class="control-panel">
     <div class="form-body">
 
+      <?php if ($sec_content): ?>
       <!-- Content -->
       <div class="form-section">
         <div class="section-header open" data-target="s-content">
@@ -870,107 +1077,78 @@ input[type=file]::file-selector-button {
           <span class="section-chevron">▼</span>
         </div>
         <div class="section-body" id="s-content">
-          <div class="field">
-            <div class="field-label-row">
-              <label for="header">Header <span style="font-weight:400;text-transform:none">(super-header above title)</span></label>
-              <div class="size-control" id="hsize-ctrl">
-                <input type="range" id="hsize" name="hsize" min="1" max="60" value="4">
-                <span class="size-val" id="hsize-val">4</span>
-              </div>
-            </div>
-            <span class="native-hint" id="hsize-hint">Size ignored with native ESC/POS font</span>
-            <select id="headerttf" name="headerttf">
-              <?php foreach ($font_options as $k => $v): ?>
-              <option value="<?= htmlspecialchars($k) ?>"><?= htmlspecialchars($v) ?></option>
-              <?php endforeach; ?>
-            </select>
-            <input type="text" id="header" name="header" placeholder="Optional — e.g. ACME CORP" autocomplete="off">
-          </div>
-          <div class="field">
-            <div class="field-label-row">
-              <label for="title">Title</label>
-              <div class="size-control" id="tsize-ctrl">
-                <input type="range" id="tsize" name="tsize" min="1" max="60" value="2">
-                <span class="size-val" id="tsize-val">2</span>
-              </div>
-            </div>
-            <span class="native-hint" id="tsize-hint">Size ignored with native ESC/POS font</span>
-            <select id="titlettf" name="titlettf">
-              <?php foreach ($font_options as $k => $v): ?>
-              <option value="<?= htmlspecialchars($k) ?>"><?= htmlspecialchars($v) ?></option>
-              <?php endforeach; ?>
-            </select>
-            <input type="text" id="title" name="title" placeholder="Ticket" autocomplete="off">
-          </div>
-          <div class="field">
-            <div class="field-label-row">
-              <label for="body">Body</label>
-              <div class="size-control" id="size-ctrl">
-                <input type="range" id="size" name="size" min="1" max="60" value="1">
-                <span class="size-val" id="size-val">1</span>
-              </div>
-            </div>
-            <span class="native-hint" id="size-hint">Size ignored with native ESC/POS font</span>
-            <select id="bodyttf" name="bodyttf">
-              <?php foreach ($font_options as $k => $v): ?>
-              <option value="<?= htmlspecialchars($k) ?>"><?= htmlspecialchars($v) ?></option>
-              <?php endforeach; ?>
-            </select>
-            <textarea id="body" name="body" rows="5" placeholder="Body text (each line printed separately)…"></textarea>
-          </div>
+          <?php text_block('header', 'hsize', 'headerttf'); ?>
+          <?php text_block('title', 'tsize', 'titlettf'); ?>
+          <?php text_block('body', 'size', 'bodyttf'); ?>
+
+          <?php if (shown('trailer', 'qrdata', 'qrsize')): ?>
           <div class="field-2col">
+            <?php if (shown('trailer')): ?>
             <div class="field">
-              <label for="trailer">Trailer</label>
-              <input type="text" id="trailer" name="trailer" placeholder="Footer note" autocomplete="off">
+              <label for="trailer"><?= lbl('trailer') ?></label>
+              <input type="text" id="trailer" name="trailer" placeholder="<?= ph('trailer') ?>" autocomplete="off" value="<?= h(val('trailer')) ?>"<?= lock_attr('trailer', true) ?>>
             </div>
+            <?php endif; ?>
+            <?php if (shown('qrdata', 'qrsize')): ?>
             <div class="field">
               <div class="field-label-row">
-                <label for="qrdata">QR Code Data</label>
-                <div class="size-control">
-                  <input type="range" id="qrsize" name="qrsize" min="1" max="16" value="6">
-                  <span class="size-val" id="qrsize-val">6</span>
-                </div>
+                <label for="qrdata"><?= lbl('qrdata') ?></label>
+                <?php range_input('qrsize'); ?>
               </div>
-              <input type="text" id="qrdata" name="qrdata" placeholder="URL or text" autocomplete="off">
+              <?php if (shown('qrdata')): ?>
+              <input type="text" id="qrdata" name="qrdata" placeholder="<?= ph('qrdata') ?>" autocomplete="off" value="<?= h(val('qrdata')) ?>"<?= lock_attr('qrdata', true) ?>>
+              <?php endif; ?>
             </div>
+            <?php endif; ?>
           </div>
+          <?php endif; ?>
+
+          <?php if (shown('logo', 'logosize')): ?>
           <!-- Logo -->
           <div class="field">
             <div class="field-label-row">
-              <label for="logo">Logo Image</label>
-              <div class="size-control">
-                <input type="range" id="logosize" name="logosize" min="16" max="576" value="300">
-                <span class="size-val" id="logosize-val">300</span>
-              </div>
+              <label for="logo"><?= lbl('logo') ?></label>
+              <?php range_input('logosize'); ?>
             </div>
+            <?php if (mode('logo') === 'editable'): ?>
             <input type="file" id="logo" name="logo" accept="image/*">
+            <?php elseif (mode('logo') === 'locked'): ?>
+            <div class="asset-list">
+              <div class="asset-item">🔒 <?= $T['assets']['logo'] ? h($T['assets']['logo']['name']) : '(no logo)' ?></div>
+            </div>
+            <?php endif; ?>
           </div>
+          <?php endif; ?>
+
+          <?php if (shown('images', 'imagesep', 'imagename')): ?>
           <!-- Images -->
           <div class="field">
-            <label>Images (--image)</label>
+            <label><?= lbl('images') ?></label>
+            <?php if (mode('images') === 'editable'): ?>
             <input type="file" id="images-picker" accept="image/*" multiple style="display:none">
             <div class="drop-zone" id="image-drop-zone">Drop images here or click to select</div>
             <div class="image-file-list" id="image-file-list"></div>
-            <div class="toggle-row" style="margin-top:4px">
-              <div class="field">
-                <label class="toggle-label">
-                  <input type="checkbox" id="imagesep" name="imagesep">
-                  <span class="toggle-switch"></span>
-                  <span class="toggle-text">--imagesep</span>
-                </label>
-              </div>
-              <div class="field">
-                <label class="toggle-label">
-                  <input type="checkbox" id="imagename" name="imagename">
-                  <span class="toggle-switch"></span>
-                  <span class="toggle-text">--imagename</span>
-                </label>
-              </div>
+            <?php elseif (mode('images') === 'locked'): ?>
+            <div class="asset-list">
+              <?php foreach ($T['assets']['images'] as $a): ?>
+              <div class="asset-item">🔒 <?= h($a['name']) ?></div>
+              <?php endforeach; ?>
+              <?php if (!$T['assets']['images']): ?><div class="asset-item">🔒 (no images)</div><?php endif; ?>
             </div>
+            <?php endif; ?>
+            <?php if (shown('imagesep', 'imagename')): ?>
+            <div class="toggle-row" style="margin-top:4px">
+              <?php toggle('imagesep'); ?>
+              <?php toggle('imagename'); ?>
+            </div>
+            <?php endif; ?>
           </div>
+          <?php endif; ?>
         </div>
       </div>
+      <?php endif; ?>
 
+      <?php if ($sec_typo): ?>
       <!-- Typography -->
       <div class="form-section">
         <div class="section-header open" data-target="s-typo">
@@ -978,24 +1156,14 @@ input[type=file]::file-selector-button {
           <span class="section-chevron">▼</span>
         </div>
         <div class="section-body" id="s-typo">
-          <div class="field">
-            <label class="toggle-label">
-              <input type="checkbox" id="center" name="center">
-              <span class="toggle-switch"></span>
-              <span class="toggle-text">Center-align text</span>
-            </label>
-          </div>
-          <div class="field">
-            <label class="toggle-label">
-              <input type="checkbox" id="new_text_render" name="new_text_render">
-              <span class="toggle-switch"></span>
-              <span class="toggle-text">Use new TTF renderer (Pillow textbbox)</span>
-            </label>
-          </div>
+          <?php toggle('center'); ?>
+          <?php toggle('new_text_render'); ?>
           <span class="hint">Font selects use TTF rendering — raster image output, ideal for custom looks.</span>
         </div>
       </div>
+      <?php endif; ?>
 
+      <?php if ($sec_hw): ?>
       <!-- Hardware -->
       <div class="form-section">
         <div class="section-header open" data-target="s-hw">
@@ -1003,44 +1171,46 @@ input[type=file]::file-selector-button {
           <span class="section-chevron">▼</span>
         </div>
         <div class="section-body" id="s-hw">
+          <?php if (shown('dest')): ?>
           <div class="field">
-            <label for="dest">Printer Destination</label>
-            <select id="dest" name="dest">
-              <?php foreach ($printers as $p):
-                $sel = (strpos($p, 'CITIZEN') !== false || strpos($p, 'citizen') !== false) ? ' selected' : '';
-              ?>
-              <option value="<?= htmlspecialchars($p) ?>"<?= $sel ?>><?= htmlspecialchars($p) ?></option>
+            <label for="dest"><?= lbl('dest') ?></label>
+            <select id="dest" name="dest"<?= lock_attr('dest') ?>>
+              <?php foreach ($printers as $p): ?>
+              <option value="<?= h($p) ?>"<?= sel($p, val('dest')) ?>><?= h($p) ?></option>
               <?php endforeach; ?>
             </select>
           </div>
+          <?php endif; ?>
+          <?php if (shown('pixwidth', 'impl')): ?>
           <div class="field-2col">
+            <?php if (shown('pixwidth')): ?>
             <div class="field">
-              <label for="pixwidth">Pixel Width</label>
-              <select id="pixwidth" name="pixwidth">
-                <option value="576" selected>576 px (CT-S310 / 80 mm)</option>
-                <option value="384">384 px (58 mm generic)</option>
-                <option value="832">832 px (4-inch)</option>
+              <label for="pixwidth"><?= lbl('pixwidth') ?></label>
+              <select id="pixwidth" name="pixwidth"<?= lock_attr('pixwidth') ?>>
+                <?php foreach (PIXWIDTH_LABELS as $pw => $pwl): ?>
+                <option value="<?= $pw ?>"<?= sel($pw, val('pixwidth')) ?>><?= h($pwl) ?></option>
+                <?php endforeach; ?>
               </select>
             </div>
+            <?php endif; ?>
+            <?php if (shown('impl')): ?>
             <div class="field">
-              <label for="impl">Graphics Impl</label>
-              <select id="impl" name="impl">
-                <option value="bitImageRaster" selected>bitImageRaster</option>
-                <option value="graphics">graphics</option>
-                <option value="bitImageColumn">bitImageColumn</option>
+              <label for="impl"><?= lbl('impl') ?></label>
+              <select id="impl" name="impl"<?= lock_attr('impl') ?>>
+                <?php foreach (ALLOWED_IMPLS as $im): ?>
+                <option value="<?= h($im) ?>"<?= sel($im, val('impl')) ?>><?= h($im) ?></option>
+                <?php endforeach; ?>
               </select>
             </div>
+            <?php endif; ?>
           </div>
-          <div class="field">
-            <label class="toggle-label">
-              <input type="checkbox" id="landscape" name="landscape">
-              <span class="toggle-switch"></span>
-              <span class="toggle-text">Landscape / banner mode (alpha)</span>
-            </label>
-          </div>
+          <?php endif; ?>
+          <?php toggle('landscape'); ?>
         </div>
       </div>
+      <?php endif; ?>
 
+      <?php if ($sec_finish): ?>
       <!-- Finishing -->
       <div class="form-section">
         <div class="section-header open" data-target="s-finish">
@@ -1048,31 +1218,21 @@ input[type=file]::file-selector-button {
           <span class="section-chevron">▼</span>
         </div>
         <div class="section-body" id="s-finish">
+          <?php if (shown('cut', 'beep')): ?>
           <div class="toggle-row">
-            <div class="field">
-              <label class="toggle-label">
-                <input type="checkbox" id="cut" name="cut" checked>
-                <span class="toggle-switch"></span>
-                <span class="toggle-text">Cut paper</span>
-              </label>
-            </div>
-            <div class="field">
-              <label class="toggle-label">
-                <input type="checkbox" id="beep" name="beep">
-                <span class="toggle-switch"></span>
-                <span class="toggle-text">Beep</span>
-              </label>
-            </div>
+            <?php toggle('cut'); ?>
+            <?php toggle('beep'); ?>
           </div>
+          <?php endif; ?>
+          <?php if (shown('eject')): ?>
           <div class="field">
-            <label for="eject">Eject Lines (paper advance after cut)</label>
-            <div class="size-control">
-              <input type="range" id="eject" name="eject" min="0" max="20" value="3">
-              <span class="size-val" id="eject-val">3</span>
-            </div>
+            <label for="eject"><?= lbl('eject') ?></label>
+            <?php range_input('eject'); ?>
           </div>
+          <?php endif; ?>
         </div>
       </div>
+      <?php endif; ?>
 
     </div><!-- /form-body -->
 
@@ -1095,6 +1255,12 @@ input[type=file]::file-selector-button {
         <div class="receipt-edge receipt-edge-top"></div>
         <div class="receipt-inner" id="receipt-inner">
 
+          <!-- Logo block (hidden when no logo) -->
+          <div id="prev-logo-block" style="display:none">
+            <div class="r-img"><img id="prev-logo" alt=""></div>
+            <hr class="receipt-sep">
+          </div>
+
           <!-- Header block (hidden when empty) -->
           <div id="prev-header-block" style="display:none">
             <div id="prev-header" class="r-header" style="text-align:left"></div>
@@ -1107,6 +1273,9 @@ input[type=file]::file-selector-button {
 
           <!-- Body block -->
           <div id="prev-body" class="r-body"></div>
+
+          <!-- Images (after body) -->
+          <div id="prev-images"></div>
 
           <!-- QR block (hidden when empty) -->
           <div id="prev-qr-block" style="display:none">
@@ -1132,6 +1301,7 @@ input[type=file]::file-selector-button {
       </div>
     </div>
 
+    <?php if ($T['ui']['output_log']): ?>
     <!-- Output log -->
     <div class="output-log" id="output-log">
       <div class="output-log-header">
@@ -1140,16 +1310,69 @@ input[type=file]::file-selector-button {
       </div>
       <div class="output-log-body" id="output-log-body"></div>
     </div>
+    <?php endif; ?>
 
   </div>
 
 </main>
 
 <script>
+const WEBTICK = <?= json_encode($WEBTICK, JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?>;
+const $ = id => document.getElementById(id);
+
+// ── Field values: locked/hidden come from config, editable from the form ──
+function getVal(id) {
+    const f = WEBTICK.fields[id];
+    if (f.mode !== 'editable') return f.value;
+    const el = $(id);
+    if (!el) return f.value;
+    return el.type === 'checkbox' ? el.checked : el.value;
+}
+function getInt(id) { return parseInt(getVal(id), 10) || 0; }
+function getText(id) { return String(getVal(id) ?? ''); }
+
+// ── Tokens: %DATE% %TIME% %TIMESTAMP% (%% → %) ────────────────────
+// Formats use PHP date() letters, matching print.php.
+const DAYS   = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+function phpDate(fmt, d) {
+    const pad = n => String(n).padStart(2, '0');
+    const H = d.getHours(), h12 = H % 12 || 12;
+    const map = {
+        d: pad(d.getDate()), j: d.getDate(),
+        D: DAYS[d.getDay()].slice(0, 3), l: DAYS[d.getDay()], N: d.getDay() || 7, w: d.getDay(),
+        m: pad(d.getMonth() + 1), n: d.getMonth() + 1,
+        M: MONTHS[d.getMonth()].slice(0, 3), F: MONTHS[d.getMonth()],
+        Y: d.getFullYear(), y: String(d.getFullYear()).slice(-2),
+        H: pad(H), G: H, h: pad(h12), g: h12,
+        i: pad(d.getMinutes()), s: pad(d.getSeconds()),
+        A: H < 12 ? 'AM' : 'PM', a: H < 12 ? 'am' : 'pm',
+    };
+    let out = '';
+    for (let i = 0; i < fmt.length; i++) {
+        const c = fmt[i];
+        if (c === '\\') { out += fmt[++i] ?? ''; continue; }
+        out += Object.prototype.hasOwnProperty.call(map, c) ? map[c] : c;
+    }
+    return out;
+}
+function applyTokens(s, d = new Date()) {
+    return String(s).replace(/%(DATE|TIME|TIMESTAMP|)%/g,
+        (_, t) => t ? phpDate(WEBTICK.formats[t], d) : '%');
+}
+
+// ── Type selector (only when not pinned by URL) ──────────────────
+const typeSelect = $('type-select');
+if (typeSelect) {
+    typeSelect.addEventListener('change', () => {
+        location.href = '?select=' + encodeURIComponent(typeSelect.value);
+    });
+}
+
 // ── Section collapse ────────────────────────────────────────────
 document.querySelectorAll('.section-header').forEach(hdr => {
     hdr.addEventListener('click', () => {
-        const target = document.getElementById(hdr.dataset.target);
+        const target = $(hdr.dataset.target);
         if (!target) return;
         const open = hdr.classList.toggle('open');
         target.style.display = open ? '' : 'none';
@@ -1158,36 +1381,36 @@ document.querySelectorAll('.section-header').forEach(hdr => {
 
 // ── Slider value display ─────────────────────────────────────────
 ['hsize', 'tsize', 'size', 'eject', 'qrsize', 'logosize'].forEach(id => {
-    const el = document.getElementById(id);
-    const val = document.getElementById(id + '-val');
-    if (el && val) {
-        el.addEventListener('input', () => { val.textContent = el.value; });
-    }
+    const el = $(id), val = $(id + '-val');
+    if (el && val) el.addEventListener('input', () => { val.textContent = el.value; });
 });
 
 // ── Native font — gray out size slider ───────────────────────────
-function syncNativeFont(ttfId, ctrlId, hintId) {
-    const isNative = document.getElementById(ttfId).value === '';
-    document.getElementById(ctrlId).classList.toggle('native', isNative);
-    document.getElementById(hintId).style.display = isNative ? '' : 'none';
-}
-[
-    ['headerttf', 'hsize-ctrl', 'hsize-hint'],
-    ['titlettf',  'tsize-ctrl', 'tsize-hint'],
-    ['bodyttf',   'size-ctrl',  'size-hint'],
-].forEach(([ttfId, ctrlId, hintId]) => {
-    document.getElementById(ttfId).addEventListener('change', () => {
-        syncNativeFont(ttfId, ctrlId, hintId);
-        updatePreview();
+function syncNativeFonts() {
+    [['headerttf', 'hsize'], ['titlettf', 'tsize'], ['bodyttf', 'size']].forEach(([ttf, sz]) => {
+        const isNative = getVal(ttf) === '';
+        const ctrl = $(sz + '-ctrl'), hint = $(sz + '-hint');
+        if (ctrl) ctrl.classList.toggle('native', isNative);
+        if (hint) hint.style.display = isNative ? '' : 'none';
     });
-    syncNativeFont(ttfId, ctrlId, hintId);
-});
+}
 
-// ── Image drop zone ──────────────────────────────────────────────
+// ── Object URLs for uploaded files (preview only) ────────────────
+const fileUrls = new WeakMap();
+function fileUrl(f) {
+    if (!fileUrls.has(f)) fileUrls.set(f, URL.createObjectURL(f));
+    return fileUrls.get(f);
+}
+function dropFileUrl(f) {
+    if (fileUrls.has(f)) { URL.revokeObjectURL(fileUrls.get(f)); fileUrls.delete(f); }
+}
+
+// ── Image drop zone (editable images only) ───────────────────────
 let imageFiles = [];
 
 function renderImageList() {
-    const list = document.getElementById('image-file-list');
+    const list = $('image-file-list');
+    if (!list) return;
     list.innerHTML = '';
     imageFiles.forEach((f, i) => {
         const item = document.createElement('div');
@@ -1198,9 +1421,9 @@ function renderImageList() {
         btn.textContent = '✕';
         btn.title = 'Remove';
         btn.addEventListener('click', () => {
+            dropFileUrl(imageFiles[i]);
             imageFiles.splice(i, 1);
             renderImageList();
-            updatePreview();
         });
         item.append(name, btn);
         list.appendChild(item);
@@ -1216,45 +1439,107 @@ function addImageFiles(files) {
     renderImageList();
 }
 
-const dropZone = document.getElementById('image-drop-zone');
-const picker   = document.getElementById('images-picker');
-
-dropZone.addEventListener('click', () => picker.click());
-picker.addEventListener('change', () => { addImageFiles(picker.files); picker.value = ''; });
-
-dropZone.addEventListener('dragover',  e => { e.preventDefault(); dropZone.classList.add('drag-over'); });
-dropZone.addEventListener('dragleave', e => { if (!dropZone.contains(e.relatedTarget)) dropZone.classList.remove('drag-over'); });
-dropZone.addEventListener('drop', e => {
-    e.preventDefault();
-    dropZone.classList.remove('drag-over');
-    addImageFiles(e.dataTransfer.files);
-});
+const dropZone = $('image-drop-zone');
+const picker   = $('images-picker');
+if (dropZone && picker) {
+    dropZone.addEventListener('click', () => picker.click());
+    picker.addEventListener('change', () => { addImageFiles(picker.files); picker.value = ''; });
+    dropZone.addEventListener('dragover',  e => { e.preventDefault(); dropZone.classList.add('drag-over'); });
+    dropZone.addEventListener('dragleave', e => { if (!dropZone.contains(e.relatedTarget)) dropZone.classList.remove('drag-over'); });
+    dropZone.addEventListener('drop', e => {
+        e.preventDefault();
+        dropZone.classList.remove('drag-over');
+        addImageFiles(e.dataTransfer.files);
+    });
+}
 
 // ── Logo size slider max tracks printer pixel width ───────────────
-document.getElementById('pixwidth').addEventListener('change', function() {
-    const slider = document.getElementById('logosize');
-    slider.max = this.value;
-    if (parseInt(slider.value) > parseInt(this.value)) {
-        slider.value = this.value;
-        document.getElementById('logosize-val').textContent = this.value;
+function syncLogoMax() {
+    const slider = $('logosize');
+    if (!slider || slider.disabled) return;
+    const pw = getInt('pixwidth');
+    slider.max = pw;
+    if (parseInt(slider.value, 10) > pw) {
+        slider.value = pw;
+        $('logosize-val').textContent = pw;
     }
-    updatePreview();
-});
+}
+
+// ── Logo / image sources (uploads or config assets) ──────────────
+function logoSource() {
+    if (WEBTICK.fields.logo.mode !== 'editable') return WEBTICK.assets.logo;
+    const el = $('logo');
+    const f = el && el.files[0];
+    return f ? { name: f.name, path: f.name, url: fileUrl(f) } : null;
+}
+function imageSources() {
+    if (WEBTICK.fields.images.mode !== 'editable') return WEBTICK.assets.images;
+    return imageFiles.map(f => ({ name: f.name, path: f.name, url: fileUrl(f) }));
+}
+
+// Mirror PIL thumbnail(): shrink to fit maxW×maxH, never enlarge.
+// Width is shown as a fraction of the paper's pixel width.
+function sizeImg(img, maxW, maxH) {
+    const w = img.naturalWidth, h = img.naturalHeight;
+    if (!w || !h) return;
+    const scale = Math.min(1, maxW / w, maxH / h);
+    const pw = getInt('pixwidth') || 576;
+    img.style.width = Math.min(100, (w * scale) / pw * 100) + '%';
+}
+function updateImageSizes() {
+    const pw = getInt('pixwidth') || 576;
+    const logo = $('prev-logo');
+    if (logo.getAttribute('src')) sizeImg(logo, getInt('logosize'), getInt('logosize'));
+    document.querySelectorAll('#prev-images img').forEach(img => sizeImg(img, pw, 1500));
+}
+$('prev-logo').addEventListener('load', updateImageSizes);
+
+function renderPreviewImages() {
+    // Logo
+    const logo = logoSource();
+    const block = $('prev-logo-block'), img = $('prev-logo');
+    if (logo) {
+        block.style.display = '';
+        if (img.getAttribute('src') !== logo.url) { img.src = logo.url; img.alt = logo.name; }
+    } else {
+        block.style.display = 'none';
+        img.removeAttribute('src');
+    }
+
+    // Images (rebuild only when the list or options change)
+    const srcs = imageSources();
+    const sep = !!getVal('imagesep'), showName = !!getVal('imagename');
+    const key = srcs.map(s => s.url).join('|') + '#' + sep + showName;
+    const box = $('prev-images');
+    if (box.dataset.key !== key) {
+        box.dataset.key = key;
+        box.innerHTML = '';
+        srcs.forEach(s => {
+            if (sep) {
+                const bar = document.createElement('div');
+                bar.className = 'r-imgsep';
+                box.appendChild(bar);
+            }
+            const wrap = document.createElement('div');
+            wrap.className = 'r-img';
+            const im = new Image();
+            im.alt = s.name;
+            im.addEventListener('load', updateImageSizes);
+            im.src = s.url;
+            wrap.appendChild(im);
+            box.appendChild(wrap);
+            if (showName) {
+                const nm = document.createElement('div');
+                nm.className = 'r-imgname';
+                nm.textContent = '[' + s.name + ']';
+                box.appendChild(nm);
+            }
+        });
+    }
+    updateImageSizes();
+}
 
 // ── Command preview ──────────────────────────────────────────────
-const FONT_MAP_TTF = {
-    '':                      '',
-    'liberation-sans':       '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
-    'liberation-sans-bold':  '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf',
-    'liberation-mono':       '/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf',
-    'liberation-mono-bold':  '/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf',
-    'liberation-serif':      '/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf',
-    'liberation-serif-bold': '/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf',
-    'ubuntu':                '/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf',
-    'ubuntu-bold':           '/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf',
-    'ubuntu-mono':           '/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf',
-};
-
 function shellArg(s) {
     s = String(s);
     if (/^[a-zA-Z0-9_.\/\-]+$/.test(s)) return s;
@@ -1262,72 +1547,58 @@ function shellArg(s) {
 }
 
 function buildCmdPreview() {
-    const title     = (document.getElementById('title').value || 'Ticket').trim();
-    const header    = document.getElementById('header').value.trim();
-    const trailer   = document.getElementById('trailer').value.trim();
-    const qrdata    = document.getElementById('qrdata').value.trim();
-    const dest      = document.getElementById('dest').value;
-    const size      = Math.max(1, Math.min(60, parseInt(document.getElementById('size').value)  || 1));
-    const tsize     = Math.max(1, Math.min(60, parseInt(document.getElementById('tsize').value) || 2));
-    const hsize     = Math.max(1, Math.min(60, parseInt(document.getElementById('hsize').value) || 4));
-    const eject     = Math.max(0, Math.min(20, parseInt(document.getElementById('eject').value) || 3));
-    const qrsize    = Math.max(1, Math.min(16, parseInt(document.getElementById('qrsize').value) || 6));
-    const logosize  = parseInt(document.getElementById('logosize').value) || 300;
-    const pixwidth  = document.getElementById('pixwidth').value;
-    const impl      = document.getElementById('impl').value;
-    const bodyttf   = FONT_MAP_TTF[document.getElementById('bodyttf').value]   || '';
-    const headerttf = FONT_MAP_TTF[document.getElementById('headerttf').value] || '';
-    const titlettf  = FONT_MAP_TTF[document.getElementById('titlettf').value]  || '';
-    const cut       = document.getElementById('cut').checked;
-    const beep      = document.getElementById('beep').checked;
-    const center    = document.getElementById('center').checked;
-    const landscape = document.getElementById('landscape').checked;
-    const ntr       = document.getElementById('new_text_render').checked;
-    const imagesep  = document.getElementById('imagesep').checked;
-    const imagename = document.getElementById('imagename').checked;
-    const logoFile  = document.getElementById('logo').files[0];
-    const imgFiles  = imageFiles;
+    const now       = new Date();
+    const title     = applyTokens(getText('title').trim(), now) || 'Ticket';
+    const header    = applyTokens(getText('header').trim(), now);
+    const trailer   = applyTokens(getText('trailer').trim(), now);
+    const qrdata    = applyTokens(getText('qrdata').trim(), now);
+    const bodyttf   = WEBTICK.fonts[getVal('bodyttf')]   || '';
+    const headerttf = WEBTICK.fonts[getVal('headerttf')] || '';
+    const titlettf  = WEBTICK.fonts[getVal('titlettf')]  || '';
+    const logo      = logoSource();
 
-    let cmd = '/usr/bin/python3 /opt/sage/local/platform/scripts/sysmatt.escpos.ticket.print';
-    cmd += ' -d '      + shellArg(dest);
-    if (bodyttf)   cmd += ' -S '      + size;
-    if (titlettf)  cmd += ' -T '      + tsize;
-    if (headerttf) cmd += ' --hsize ' + hsize;
-    cmd += ' -e '      + eject;
-    cmd += ' -P '      + pixwidth;
-    cmd += ' --impl '  + shellArg(impl);
-    if (header)    cmd += ' --header '    + shellArg(header);
-    if (trailer)   cmd += ' --trailer '   + shellArg(trailer);
-    if (qrdata)    cmd += ' --qrdata '    + shellArg(qrdata) + ' --qrsize ' + qrsize;
-    if (logoFile)  cmd += ' --logo '      + shellArg(logoFile.name) + ' --logomax ' + logosize;
-    imgFiles.forEach(f => { cmd += ' --image ' + shellArg(f.name); });
-    if (imagesep)  cmd += ' --imagesep';
-    if (imagename) cmd += ' --imagename';
+    let cmd = WEBTICK.tool;
+    cmd += ' -d ' + shellArg(getVal('dest'));
+    if (bodyttf)   cmd += ' -S '      + getInt('size');
+    if (titlettf)  cmd += ' -T '      + getInt('tsize');
+    if (headerttf) cmd += ' --hsize ' + getInt('hsize');
+    cmd += ' -e '     + getInt('eject');
+    cmd += ' -P '     + getInt('pixwidth');
+    cmd += ' --impl ' + shellArg(getVal('impl'));
+    if (header)  cmd += ' --header '  + shellArg(header);
+    if (trailer) cmd += ' --trailer ' + shellArg(trailer);
+    if (qrdata)  cmd += ' --qrdata '  + shellArg(qrdata) + ' --qrsize ' + getInt('qrsize');
+    if (logo)    cmd += ' --logo '    + shellArg(logo.path) + ' --logomax ' + getInt('logosize');
+    imageSources().forEach(s => { cmd += ' --image ' + shellArg(s.path); });
+    if (getVal('imagesep'))  cmd += ' --imagesep';
+    if (getVal('imagename')) cmd += ' --imagename';
     if (bodyttf)   cmd += ' --bodyttf '   + shellArg(bodyttf);
     if (headerttf) cmd += ' --headerttf ' + shellArg(headerttf);
     if (titlettf)  cmd += ' --titlettf '  + shellArg(titlettf);
-    if (cut)       cmd += ' --cut';
-    if (beep)      cmd += ' --beep';
-    if (center)    cmd += ' -C';
-    if (landscape) cmd += ' --landscape';
-    if (ntr)       cmd += ' --new-text-render';
+    if (getVal('cut'))             cmd += ' --cut';
+    if (getVal('beep'))            cmd += ' --beep';
+    if (getVal('center'))          cmd += ' -C';
+    if (getVal('landscape'))       cmd += ' --landscape';
+    if (getVal('new_text_render')) cmd += ' --new-text-render';
     cmd += ' ' + shellArg(title);
 
-    document.getElementById('cmd-preview').textContent = cmd;
+    const el = $('cmd-preview');
+    if (el.textContent !== cmd) el.textContent = cmd;
 }
 
 // ── Preview update ───────────────────────────────────────────────
 const FONT_CSS = {
-    '':                     "'Courier New', Courier, monospace",
-    'liberation-sans':      'sans-serif',
-    'liberation-sans-bold': 'sans-serif',
-    'liberation-mono':      "'Courier New', Courier, monospace",
-    'liberation-mono-bold': "'Courier New', Courier, monospace",
-    'liberation-serif':     'Georgia, serif',
-    'liberation-serif-bold':'Georgia, serif',
-    'ubuntu':               'sans-serif',
-    'ubuntu-bold':          'sans-serif',
-    'ubuntu-mono':          "'Courier New', Courier, monospace",
+    '':                      "'Courier New', Courier, monospace",
+    'liberation-sans':       'sans-serif',
+    'liberation-sans-bold':  'sans-serif',
+    'liberation-sans-italic':'sans-serif',
+    'liberation-mono':       "'Courier New', Courier, monospace",
+    'liberation-mono-bold':  "'Courier New', Courier, monospace",
+    'liberation-serif':      'Georgia, serif',
+    'liberation-serif-bold': 'Georgia, serif',
+    'ubuntu':                'sans-serif',
+    'ubuntu-bold':           'sans-serif',
+    'ubuntu-mono':           "'Courier New', Courier, monospace",
 };
 
 function fmtTs() {
@@ -1337,123 +1608,125 @@ function fmtTs() {
     });
 }
 
-function updatePreview() {
-    const title    = document.getElementById('title').value || 'Ticket';
-    const header   = document.getElementById('header').value.trim();
-    const body     = document.getElementById('body').value;
-    const trailer  = document.getElementById('trailer').value.trim();
-    const qrdata   = document.getElementById('qrdata').value.trim();
-    const center   = document.getElementById('center').checked;
-    const cut      = document.getElementById('cut').checked;
-    const hsize    = parseInt(document.getElementById('hsize').value) || 4;
-    const tsize    = parseInt(document.getElementById('tsize').value) || 2;
-    const size     = parseInt(document.getElementById('size').value) || 1;
-    const bodyttf  = document.getElementById('bodyttf').value;
-    const headerttf= document.getElementById('headerttf').value;
-    const titlettf = document.getElementById('titlettf').value;
+function setText(el, s) { if (el.textContent !== s) el.textContent = s; }
 
-    const align = center ? 'center' : 'left';
+function updatePreview() {
+    const now       = new Date();
+    const title     = applyTokens(getText('title'), now) || 'Ticket';
+    const header    = applyTokens(getText('header').trim(), now);
+    const body      = applyTokens(getText('body'), now);
+    const trailer   = applyTokens(getText('trailer').trim(), now);
+    const qrdata    = applyTokens(getText('qrdata').trim(), now);
+    const center    = !!getVal('center');
+    const cut       = !!getVal('cut');
+    const hsize     = getInt('hsize') || 4;
+    const tsize     = getInt('tsize') || 2;
+    const size      = getInt('size') || 1;
+    const bodyttf   = getVal('bodyttf');
+    const headerttf = getVal('headerttf');
+    const titlettf  = getVal('titlettf');
+    const align     = center ? 'center' : 'left';
+
+    syncNativeFonts();
 
     // Header
-    const headerBlock = document.getElementById('prev-header-block');
-    const prevHeader  = document.getElementById('prev-header');
+    const headerBlock = $('prev-header-block');
+    const prevHeader  = $('prev-header');
     if (header) {
         headerBlock.style.display = '';
-        prevHeader.textContent = header;
+        setText(prevHeader, header);
         prevHeader.style.fontSize = (hsize + 10) + 'px';
         prevHeader.style.textAlign = align;
         prevHeader.style.fontFamily = FONT_CSS[headerttf] || 'sans-serif';
-        prevHeader.style.fontWeight = headerttf.includes('bold') ? '800' : '800';
+        prevHeader.style.fontWeight = '800';
     } else {
         headerBlock.style.display = 'none';
     }
 
     // Title
-    const prevTitle = document.getElementById('prev-title');
-    prevTitle.textContent = title;
+    const prevTitle = $('prev-title');
+    setText(prevTitle, title);
     prevTitle.style.fontSize = (tsize * 0.8 + 10) + 'px';
     prevTitle.style.textAlign = align;
     prevTitle.style.fontFamily = FONT_CSS[titlettf] || 'sans-serif';
     prevTitle.style.fontWeight = titlettf.includes('bold') ? '800' : '700';
 
     // Body
-    const prevBody = document.getElementById('prev-body');
-    prevBody.textContent = body;
+    const prevBody = $('prev-body');
+    setText(prevBody, body);
     prevBody.style.fontSize = (size * 0.4 + 10) + 'px';
     prevBody.style.textAlign = align;
     prevBody.style.fontFamily = FONT_CSS[bodyttf] || "'Courier New', Courier, monospace";
     prevBody.style.display = body ? '' : 'none';
 
+    // Logo & images
+    renderPreviewImages();
+
     // QR
-    const qrBlock = document.getElementById('prev-qr-block');
-    const qrBox   = document.getElementById('prev-qr-box');
-    qrBlock.style.display = qrdata ? '' : 'none';
-    if (qrdata) qrBox.title = qrdata;
+    $('prev-qr-block').style.display = qrdata ? '' : 'none';
+    if (qrdata) $('prev-qr-box').title = qrdata;
 
-    // Footer
-    document.getElementById('prev-trailer-text').textContent = trailer;
+    // Footer & cut
+    setText($('prev-trailer-text'), trailer);
+    $('prev-cut').style.display = cut ? '' : 'none';
 
-    // Cut
-    document.getElementById('prev-cut').style.display = cut ? '' : 'none';
+    // Printer pill
+    setText($('active-printer-name'), String(getVal('dest')));
 
     buildCmdPreview();
 }
 
-// Live timestamp
-document.getElementById('prev-ts').textContent = fmtTs();
-setInterval(() => { document.getElementById('prev-ts').textContent = fmtTs(); }, 1000);
+// Live timestamp; re-render token text each second only if tokens are used
+const usesTokens = () => ['header', 'title', 'body', 'trailer', 'qrdata']
+    .some(id => /%(DATE|TIME|TIMESTAMP)%/.test(getText(id)));
+$('prev-ts').textContent = fmtTs();
+setInterval(() => {
+    $('prev-ts').textContent = fmtTs();
+    if (usesTokens()) updatePreview();
+}, 1000);
 
 // Attach all form listeners
-document.querySelectorAll('input, textarea, select').forEach(el => {
+document.querySelectorAll('.control-panel input, .control-panel textarea, .control-panel select').forEach(el => {
     el.addEventListener('input', updatePreview);
     el.addEventListener('change', updatePreview);
 });
+const pixSel = $('pixwidth');
+if (pixSel) pixSel.addEventListener('change', () => { syncLogoMax(); updatePreview(); });
 
-// Header-linked printer pill
-document.getElementById('dest').addEventListener('change', function() {
-    document.getElementById('active-printer-name').textContent = this.value;
-});
-
-// Set initial printer pill
 window.addEventListener('DOMContentLoaded', () => {
-    const dest = document.getElementById('dest');
-    if (dest) document.getElementById('active-printer-name').textContent = dest.value;
+    syncLogoMax();
     updatePreview();
 });
 
 // ── Print / AJAX submit ──────────────────────────────────────────
 document.getElementById('print-btn').addEventListener('click', async function () {
-    const fields = [
-        'title','header','body','trailer','qrdata',
-        'hsize','tsize','size','eject','qrsize','logosize','pixwidth','impl',
-        'dest','headerttf','titlettf','bodyttf'
-    ];
-    const toggles = ['center','cut','beep','landscape','new_text_render','imagesep','imagename'];
-    const data = {};
-    fields.forEach(id => {
-        const el = document.getElementById(id);
-        if (el) data[id] = el.value;
+    const fd = new FormData();
+    fd.append('type', WEBTICK.type);
+    // Only editable fields are sent; the server supplies locked/hidden values.
+    Object.entries(WEBTICK.fields).forEach(([id, f]) => {
+        if (f.mode !== 'editable' || id === 'logo' || id === 'images') return;
+        const el = $(id);
+        if (!el) return;
+        if (el.type === 'checkbox') { if (el.checked) fd.append(id, '1'); }
+        else fd.append(id, el.value);
     });
-    toggles.forEach(id => {
-        const el = document.getElementById(id);
-        if (el && el.checked) data[id] = '1';
-    });
+    if (WEBTICK.fields.logo.mode === 'editable') {
+        const logoInput = $('logo');
+        if (logoInput && logoInput.files[0]) fd.append('logo', logoInput.files[0]);
+    }
+    if (WEBTICK.fields.images.mode === 'editable') {
+        imageFiles.forEach(f => fd.append('images[]', f));
+    }
 
     const btn = this;
-    const icon = document.getElementById('print-icon');
-    const label = document.getElementById('print-label');
+    const icon = $('print-icon');
+    const label = $('print-label');
     btn.disabled = true;
     icon.textContent = '⏳';
     icon.className = 'btn-icon spinning';
     label.textContent = 'Sending to printer…';
 
     try {
-        const fd = new FormData();
-        Object.entries(data).forEach(([k, v]) => fd.append(k, v));
-        const logoInput = document.getElementById('logo');
-        if (logoInput.files[0]) fd.append('logo', logoInput.files[0]);
-        imageFiles.forEach(f => fd.append('images[]', f));
-
         const res = await fetch('print.php', { method: 'POST', body: fd });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const json = await res.json();
@@ -1476,24 +1749,27 @@ function esc(str) {
 }
 
 function showResult(r) {
+    const logBody = $('output-log-body');
+
     // Brief indicator in the actions bar
-    const area = document.getElementById('result-area');
+    const area = $('result-area');
     if (r.success) {
         area.className = 'result-area result-success';
         area.innerHTML = '✓ Ticket sent successfully!';
     } else {
         area.className = 'result-area result-error';
-        area.innerHTML = `<strong>Print failed</strong> (exit ${r.exit_code ?? '?'})`;
+        area.innerHTML = `<strong>Print failed</strong> (exit ${esc(r.exit_code ?? '?')})`
+            + (!logBody && r.error ? '<br>' + esc(r.error) : '');
     }
     clearTimeout(area._timer);
     area._timer = setTimeout(() => {
         area.className = 'result-area';
         area.innerHTML = '';
-    }, 8000);
+    }, r.success || logBody ? 8000 : 20000);
 
-    // Full output in the log below the preview
-    const status = document.getElementById('output-log-status');
-    const body   = document.getElementById('output-log-body');
+    // Full output in the log below the preview (if enabled for this type)
+    if (!logBody) return;
+    const status = $('output-log-status');
     if (r.success) {
         status.textContent = '✓ OK';
         status.className = 'output-log-status ok';
@@ -1505,8 +1781,8 @@ function showResult(r) {
     if (r.stdout && r.stdout.trim()) parts.push(r.stdout.trim());
     if (r.stderr && r.stderr.trim()) parts.push('--- stderr ---\n' + r.stderr.trim());
     if (!parts.length && !r.success)  parts.push(r.error || 'No output captured.');
-    body.textContent = parts.join('\n\n');
-    body.scrollTop = body.scrollHeight;
+    logBody.textContent = parts.join('\n\n');
+    logBody.scrollTop = logBody.scrollHeight;
 }
 </script>
 </body>

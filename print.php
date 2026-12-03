@@ -1,137 +1,118 @@
 <?php
 header('Content-Type: application/json');
+require __DIR__ . '/lib.php';
 
-if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-    http_response_code(405);
-    echo json_encode(['success' => false, 'error' => 'Method not allowed']);
+function fail(string $msg, int $code = 200): void {
+    http_response_code($code);
+    echo json_encode(['success' => false, 'error' => $msg]);
     exit;
 }
 
-#define('TOOL_PYTHON', '/home/sysmatt/Documents/workspace/sysmatt.escpos.ticket.print/.venv/bin/python');
-define('TOOL_PYTHON', '/usr/bin/python3');
-#define('TOOL_SCRIPT', '/home/sysmatt/Documents/workspace/sysmatt.escpos.ticket.print/sysmatt.escpos.ticket.print');
-define('TOOL_SCRIPT', '/opt/sage/local/platform/scripts/sysmatt.escpos.ticket.print');
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') fail('Method not allowed', 405);
 
-// Whitelisted TTF font paths — no arbitrary user-supplied paths
-const FONT_MAP = [
-    ''                     => '',
-    'liberation-sans'      => '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
-    'liberation-sans-bold' => '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf',
-    'liberation-sans-italic'=> '/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf',
-    'liberation-mono'      => '/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf',
-    'liberation-mono-bold' => '/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf',
-    'liberation-serif'     => '/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf',
-    'liberation-serif-bold'=> '/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf',
-    'ubuntu'               => '/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf',
-    'ubuntu-bold'          => '/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf',
-    'ubuntu-mono'          => '/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf',
-];
-
-const ALLOWED_IMPLS = ['bitImageRaster', 'graphics', 'bitImageColumn'];
-
-// ── Sanitize inputs ──────────────────────────────────────────────
-$title   = trim($_POST['title'] ?? '') ?: 'Ticket';
-$header  = trim($_POST['header'] ?? '');
-$body    = $_POST['body'] ?? '';
-$dest    = trim($_POST['dest'] ?? 'CITIZEN_CT_S310_clocky4');
-$trailer = trim($_POST['trailer'] ?? '');
-$qrdata  = trim($_POST['qrdata'] ?? '');
-$qrsize  = max(1, min(16, (int)($_POST['qrsize'] ?? 6)));
-
-$size    = max(1, min(60, (int)($_POST['size']    ?? 1)));
-$tsize   = max(1, min(60, (int)($_POST['tsize']   ?? 2)));
-$hsize   = max(1, min(60, (int)($_POST['hsize']   ?? 4)));
-$eject   = max(0, min(20, (int)($_POST['eject']  ?? 3)));
-
-$px_allowed = [384, 576, 832];
-$pixwidth = in_array((int)($_POST['pixwidth'] ?? 576), $px_allowed)
-    ? (int)$_POST['pixwidth'] : 576;
-
-$impl = in_array($_POST['impl'] ?? '', ALLOWED_IMPLS)
-    ? $_POST['impl'] : 'bitImageRaster';
-
-$cut            = !empty($_POST['cut']);
-$beep           = !empty($_POST['beep']);
-$center         = !empty($_POST['center']);
-$landscape      = !empty($_POST['landscape']);
-$new_text_render= !empty($_POST['new_text_render']);
-$imagesep       = !empty($_POST['imagesep']);
-$imagename      = !empty($_POST['imagename']);
-
-$bodyttf   = FONT_MAP[$_POST['bodyttf']   ?? ''] ?? '';
-$headerttf = FONT_MAP[$_POST['headerttf'] ?? ''] ?? '';
-$titlettf  = FONT_MAP[$_POST['titlettf']  ?? ''] ?? '';
-
-$logosize = max(16, min(832, (int)($_POST['logosize'] ?? 300)));
-
-// Basic sanity check on printer destination (alphanumeric, _, -, .)
-if (!preg_match('/^[a-zA-Z0-9_\-.]+$/', $dest)) {
-    echo json_encode(['success' => false, 'error' => 'Invalid printer destination name']);
-    exit;
+// ── Load ticket type ─────────────────────────────────────────────
+try {
+    global_config();
+    $type = load_type((string)($_POST['type'] ?? ''));
+} catch (ConfigError $e) {
+    fail($e->getMessage());
 }
 
-// ── Handle uploaded files ────────────────────────────────────────
+// ── Resolve values: locked/hidden come from config, editable from POST ──
+$v = [];
+foreach (FIELDS as $key => $def) {
+    $f = $type['fields'][$key];
+    if ($def['kind'] === 'file' || $def['kind'] === 'files') continue;   // handled below
+    if ($f['mode'] !== 'editable') {
+        $v[$key] = $f['value'];
+        continue;
+    }
+    if ($def['kind'] === 'check') {
+        $v[$key] = !empty($_POST[$key]);
+        continue;
+    }
+    if (!isset($_POST[$key])) {
+        $v[$key] = $f['value'];
+        continue;
+    }
+    $val = sanitize_value($key, $_POST[$key]);
+    if ($val === null) {
+        if ($key === 'dest') fail('Invalid printer destination name');
+        $val = $def['default'];
+    }
+    $v[$key] = $val;
+}
+
+foreach (TOKEN_FIELDS as $key) $v[$key] = apply_tokens($v[$key]);
+
+// ── Files: uploads for editable, config assets otherwise ─────────
+// Uploads are saved under their original (sanitized) names inside a private
+// per-request temp directory, so --imagename prints the name the user chose.
 $tmp_files = [];
+$tmp_dir   = '';
+
+function upload_dir(): string {
+    global $tmp_dir;
+    if ($tmp_dir === '') {
+        $d = sys_get_temp_dir() . '/webtick_' . bin2hex(random_bytes(8));
+        if (!@mkdir($d, 0700)) return '';
+        $tmp_dir = $d;
+    }
+    return $tmp_dir;
+}
 
 function save_upload(array $file): string {
     if ($file['error'] !== UPLOAD_ERR_OK || empty($file['tmp_name'])) return '';
     if (!getimagesize($file['tmp_name'])) return '';
     $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
-    $allowed_ext = ['png','jpg','jpeg','gif','bmp','webp'];
-    if (!in_array($ext, $allowed_ext)) return '';
-    $path = sys_get_temp_dir() . '/webtick_' . uniqid() . '.' . $ext;
+    if (!in_array($ext, ALLOWED_IMAGE_EXT, true)) return '';
+    $dir = upload_dir();
+    if ($dir === '') return '';
+
+    $stem = pathinfo(basename($file['name']), PATHINFO_FILENAME);
+    $stem = substr(trim(preg_replace('/[^A-Za-z0-9._-]+/', '_', $stem), '._-'), 0, 100);
+    if ($stem === '') $stem = 'image';
+    $path = "$dir/$stem.$ext";
+    for ($n = 2; file_exists($path); $n++) $path = "$dir/$stem-$n.$ext";   // same name twice
+
     return move_uploaded_file($file['tmp_name'], $path) ? $path : '';
 }
 
-$logo_path = '';
-if (!empty($_FILES['logo']['tmp_name'])) {
-    $logo_path = save_upload($_FILES['logo']);
-    if ($logo_path) $tmp_files[] = $logo_path;
+function cleanup_uploads(): void {
+    global $tmp_files, $tmp_dir;
+    foreach ($tmp_files as $f) @unlink($f);
+    if ($tmp_dir !== '') @rmdir($tmp_dir);
 }
 
-$image_paths = [];
-if (!empty($_FILES['images']['tmp_name'])) {
-    foreach ($_FILES['images']['tmp_name'] as $i => $tmp_name) {
-        $entry = ['name' => $_FILES['images']['name'][$i],
-                  'tmp_name' => $tmp_name,
-                  'error' => $_FILES['images']['error'][$i]];
-        $p = save_upload($entry);
-        if ($p) { $image_paths[] = $p; $tmp_files[] = $p; }
+if ($type['fields']['logo']['mode'] === 'editable') {
+    $v['logo'] = '';
+    if (!empty($_FILES['logo']['tmp_name'])) {
+        $v['logo'] = save_upload($_FILES['logo']);
+        if ($v['logo'] !== '') $tmp_files[] = $v['logo'];
     }
+} else {
+    $v['logo'] = $type['fields']['logo']['value'];    // config asset; never deleted
 }
 
-// ── Build command ────────────────────────────────────────────────
-$cmd  = escapeshellarg(TOOL_PYTHON) . ' ' . escapeshellarg(TOOL_SCRIPT);
-$cmd .= ' -d ' . escapeshellarg($dest);
-if ($bodyttf   !== '') $cmd .= ' -S '      . $size;
-if ($titlettf  !== '') $cmd .= ' -T '      . $tsize;
-if ($headerttf !== '') $cmd .= ' --hsize ' . $hsize;
-$cmd .= ' -e ' . $eject;
-$cmd .= ' -P ' . $pixwidth;
-$cmd .= ' --impl ' . escapeshellarg($impl);
-
-if ($header  !== '') $cmd .= ' --header '  . escapeshellarg($header);
-if ($trailer !== '') $cmd .= ' --trailer ' . escapeshellarg($trailer);
-if ($qrdata  !== '') $cmd .= ' --qrdata '  . escapeshellarg($qrdata) . ' --qrsize ' . $qrsize;
-
-if ($logo_path !== '') $cmd .= ' --logo ' . escapeshellarg($logo_path) . ' --logomax ' . $logosize;
-foreach ($image_paths as $p) $cmd .= ' --image ' . escapeshellarg($p);
-if ($imagesep)  $cmd .= ' --imagesep';
-if ($imagename) $cmd .= ' --imagename';
-
-if ($bodyttf   !== '') $cmd .= ' --bodyttf '   . escapeshellarg($bodyttf);
-if ($headerttf !== '') $cmd .= ' --headerttf ' . escapeshellarg($headerttf);
-if ($titlettf  !== '') $cmd .= ' --titlettf '  . escapeshellarg($titlettf);
-
-if ($cut)             $cmd .= ' --cut';
-if ($beep)            $cmd .= ' --beep';
-if ($center)          $cmd .= ' -C';
-if ($landscape)       $cmd .= ' --landscape';
-if ($new_text_render) $cmd .= ' --new-text-render';
-
-$cmd .= ' ' . escapeshellarg($title);
+if ($type['fields']['images']['mode'] === 'editable') {
+    $v['images'] = [];
+    if (!empty($_FILES['images']['tmp_name']) && is_array($_FILES['images']['tmp_name'])) {
+        foreach ($_FILES['images']['tmp_name'] as $i => $tmp_name) {
+            $p = save_upload([
+                'name'     => $_FILES['images']['name'][$i],
+                'tmp_name' => $tmp_name,
+                'error'    => $_FILES['images']['error'][$i],
+            ]);
+            if ($p !== '') { $v['images'][] = $p; $tmp_files[] = $p; }
+        }
+    }
+} else {
+    $v['images'] = $type['fields']['images']['value'];
+}
 
 // ── Execute ──────────────────────────────────────────────────────
+$cmd = build_command($v);
+
 $descriptorspec = [
     0 => ['pipe', 'r'],  // stdin  → body text
     1 => ['pipe', 'w'],  // stdout
@@ -141,11 +122,11 @@ $descriptorspec = [
 $process = proc_open($cmd, $descriptorspec, $pipes);
 
 if (!is_resource($process)) {
-    echo json_encode(['success' => false, 'error' => 'Failed to start print process']);
-    exit;
+    cleanup_uploads();
+    fail('Failed to start print process');
 }
 
-fwrite($pipes[0], $body);
+fwrite($pipes[0], $v['body']);
 fclose($pipes[0]);
 
 $stdout = stream_get_contents($pipes[1]);
@@ -155,7 +136,7 @@ fclose($pipes[2]);
 
 $exit_code = proc_close($process);
 
-foreach ($tmp_files as $f) @unlink($f);
+cleanup_uploads();
 
 // ── Respond ──────────────────────────────────────────────────────
 $resp = [

@@ -1,0 +1,10 @@
+{
+    "tool_python":      "/usr/bin/python3",
+    "tool_script":      "/opt/sage/local/platform/scripts/sysmatt.escpos.ticket.print",
+    "default_type":     "custom",
+    "default_printer":  "",
+    "timezone":         "",
+    "date_format":      "Y-m-d",
+    "time_format":      "H:i:s",
+    "timestamp_format": "Y-m-d H:i:s"
+}

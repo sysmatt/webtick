@@ -1,0 +1,32 @@
+{
+    "label": "Coat Check (example)",
+    "ui": { "output_log": false },
+    "fields": {
+        "header":    { "mode": "locked",   "value": "COAT CHECK" },
+        "headerttf": { "mode": "hidden",   "value": "liberation-sans-bold" },
+        "hsize":     { "mode": "hidden",   "value": 40 },
+        "title":     { "mode": "editable", "label": "Claim #", "placeholder": "e.g. 42" },
+        "titlettf":  { "mode": "hidden",   "value": "liberation-sans-bold" },
+        "tsize":     { "mode": "hidden",   "value": 60 },
+        "body":      { "mode": "editable", "label": "Notes", "placeholder": "Optional notes" },
+        "bodyttf":   { "mode": "hidden" },
+        "size":      { "mode": "hidden" },
+        "trailer":   { "mode": "locked",   "value": "Issued %TIMESTAMP%" },
+        "qrdata":    { "mode": "hidden" },
+        "qrsize":    { "mode": "hidden" },
+        "logo":      { "mode": "locked",   "value": "assets/example-logo.png" },
+        "logosize":  { "mode": "hidden",   "value": 400 },
+        "images":    { "mode": "hidden" },
+        "imagesep":  { "mode": "hidden" },
+        "imagename": { "mode": "hidden" },
+        "center":    { "mode": "hidden",   "value": true },
+        "new_text_render": { "mode": "hidden" },
+        "dest":      { "mode": "hidden" },
+        "pixwidth":  { "mode": "hidden" },
+        "impl":      { "mode": "hidden" },
+        "landscape": { "mode": "hidden" },
+        "cut":       { "mode": "hidden",   "value": true },
+        "beep":      { "mode": "hidden" },
+        "eject":     { "mode": "hidden" }
+    }
+}

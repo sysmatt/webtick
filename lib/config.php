@@ -73,6 +73,8 @@ function webtick_default_config(): array {
             'date_format'      => 'Y-m-d',
             'time_format'      => 'H:i:s',
             'timestamp_format' => 'Y-m-d H:i:s',
+            // Always rendered in UTC, regardless of 'timezone'
+            'utc_timestamp_format' => 'Y-m-d\\TH:i:s\\Z',
         ],
     ];
 }

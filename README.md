@@ -18,7 +18,7 @@ shows only that ticket. See [Ticket types](#ticket-types).
 - Logo image and multiple inline `--image` attachments via drag-and-drop, shown in the preview at printed size
 - **Ticket types** with per-field `editable` / `locked` / `hidden` modes, relabeling,
   preset logos/images, and URL pinning (`?type=<id>`)
-- `%DATE%` / `%TIME%` / `%TIMESTAMP%` tokens in text fields
+- `%DATE%` / `%TIME%` / `%TIMESTAMP%` / `%UTCTIMESTAMP%` tokens in text fields
 - Printer queue autodetected from CUPS (`lpstat -a`)
 - Configurable pixel width / graphics implementation / cut / beep / font defaults
   per deployment via `webtick.ini` (see [Configuration](#configuration))
@@ -97,6 +97,7 @@ choose a font, width or impl that the ini allows).
 | `[types]` | `default_type` | Type shown at `index.php` when the URL names none | `custom` if it exists, else the first type by label |
 | `[tokens]` | `timezone` | Timezone for tokens, e.g. `America/New_York` | blank = system timezone (`/etc/timezone` / `/etc/localtime`); PHP's `date.timezone` is not used |
 | `[tokens]` | `date_format`, `time_format`, `timestamp_format` | Token formats, in [PHP `date()` letters](https://www.php.net/manual/en/datetime.format.php) | `Y-m-d`, `H:i:s`, `Y-m-d H:i:s` |
+| `[tokens]` | `utc_timestamp_format` | Format for `%UTCTIMESTAMP%`, which is always in UTC whatever `timezone` says | `Y-m-d\TH:i:s\Z` (ISO 8601, e.g. `2026-12-02T19:05:09Z`) |
 
 Only fonts and printer widths/impls listed in `webtick.ini` are ever passed to
 the underlying tool — `print.php` validates every submitted value against
@@ -269,6 +270,7 @@ These are replaced at print time in `header`, `title`, `body`, `trailer` and `qr
 | `%DATE%` | `2026-12-02` | `date_format` |
 | `%TIME%` | `14:05:09` | `time_format` |
 | `%TIMESTAMP%` | `2026-12-02 14:05:09` | `timestamp_format` |
+| `%UTCTIMESTAMP%` | `2026-12-02T19:05:09Z` (always UTC) | `utc_timestamp_format` |
 | `%%` | `%` | |
 
 Other `%...%` text is left unchanged. The server's clock and `[tokens] timezone`

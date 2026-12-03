@@ -118,10 +118,13 @@ body_default   = 1
 default_type =
 
 [tokens]
-; %DATE% / %TIME% / %TIMESTAMP% in header, title, body, trailer and qrdata
+; %DATE% / %TIME% / %TIMESTAMP% / %UTCTIMESTAMP% in header, title, body,
+; trailer and qrdata
 ; are replaced at print time. Formats use PHP date() letters.
 ; Blank timezone = the system timezone (/etc/timezone or /etc/localtime).
+; %UTCTIMESTAMP% always uses UTC, whatever the timezone setting.
 timezone         =
 date_format      = Y-m-d
 time_format      = H:i:s
 timestamp_format = Y-m-d H:i:s
+utc_timestamp_format = Y-m-d\TH:i:s\Z

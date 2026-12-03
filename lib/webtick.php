@@ -18,7 +18,7 @@ const MODES = ['editable', 'locked', 'hidden'];
 
 const ALLOWED_IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'];
 
-// Text fields that get %DATE% / %TIME% / %TIMESTAMP% substitution
+// Text fields that get %DATE% / %TIME% / %TIMESTAMP% / %UTCTIMESTAMP% substitution
 const TOKEN_FIELDS = ['header', 'title', 'body', 'trailer', 'qrdata'];
 
 class ConfigError extends Exception {}
@@ -330,15 +330,16 @@ function load_type(string $id): array {
 
 // ── Tokens ───────────────────────────────────────────────────────
 
-// %DATE% %TIME% %TIMESTAMP% are replaced; %% gives a literal %.
+// %DATE% %TIME% %TIMESTAMP% %UTCTIMESTAMP% are replaced; %% gives a literal %.
 function apply_tokens(string $s, ?int $now = null): string {
     $cfg = wt_config()['tokens'];
     $now = $now ?? time();
-    return preg_replace_callback('/%(DATE|TIME|TIMESTAMP|)%/', function ($m) use ($cfg, $now) {
+    return preg_replace_callback('/%(DATE|TIME|TIMESTAMP|UTCTIMESTAMP|)%/', function ($m) use ($cfg, $now) {
         switch ($m[1]) {
             case 'DATE':      return date($cfg['date_format'], $now);
             case 'TIME':      return date($cfg['time_format'], $now);
             case 'TIMESTAMP': return date($cfg['timestamp_format'], $now);
+            case 'UTCTIMESTAMP': return gmdate($cfg['utc_timestamp_format'], $now);
             default:          return '%';
         }
     }, $s);

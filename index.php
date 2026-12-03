@@ -145,6 +145,7 @@ $WEBTICK = [
         'DATE'      => $cfg['tokens']['date_format'],
         'TIME'      => $cfg['tokens']['time_format'],
         'TIMESTAMP' => $cfg['tokens']['timestamp_format'],
+        'UTCTIMESTAMP' => $cfg['tokens']['utc_timestamp_format'],
     ],
 ];
 
@@ -1380,21 +1381,26 @@ function getVal(id) {
 function getInt(id) { return parseInt(getVal(id), 10) || 0; }
 function getText(id) { return String(getVal(id) ?? ''); }
 
-// ── Tokens: %DATE% %TIME% %TIMESTAMP% (%% → %) ────────────────────
+// ── Tokens: %DATE% %TIME% %TIMESTAMP% %UTCTIMESTAMP% (%% → %) ────
 // Formats use PHP date() letters, matching print.php.
 const DAYS   = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
-function phpDate(fmt, d) {
+function phpDate(fmt, d, utc = false) {
     const pad = n => String(n).padStart(2, '0');
-    const H = d.getHours(), h12 = H % 12 || 12;
+    const g = utc
+        ? { Y: d.getUTCFullYear(), mo: d.getUTCMonth(), D: d.getUTCDate(), wd: d.getUTCDay(),
+            H: d.getUTCHours(), i: d.getUTCMinutes(), s: d.getUTCSeconds() }
+        : { Y: d.getFullYear(), mo: d.getMonth(), D: d.getDate(), wd: d.getDay(),
+            H: d.getHours(), i: d.getMinutes(), s: d.getSeconds() };
+    const H = g.H, h12 = H % 12 || 12;
     const map = {
-        d: pad(d.getDate()), j: d.getDate(),
-        D: DAYS[d.getDay()].slice(0, 3), l: DAYS[d.getDay()], N: d.getDay() || 7, w: d.getDay(),
-        m: pad(d.getMonth() + 1), n: d.getMonth() + 1,
-        M: MONTHS[d.getMonth()].slice(0, 3), F: MONTHS[d.getMonth()],
-        Y: d.getFullYear(), y: String(d.getFullYear()).slice(-2),
+        d: pad(g.D), j: g.D,
+        D: DAYS[g.wd].slice(0, 3), l: DAYS[g.wd], N: g.wd || 7, w: g.wd,
+        m: pad(g.mo + 1), n: g.mo + 1,
+        M: MONTHS[g.mo].slice(0, 3), F: MONTHS[g.mo],
+        Y: g.Y, y: String(g.Y).slice(-2),
         H: pad(H), G: H, h: pad(h12), g: h12,
-        i: pad(d.getMinutes()), s: pad(d.getSeconds()),
+        i: pad(g.i), s: pad(g.s),
         A: H < 12 ? 'AM' : 'PM', a: H < 12 ? 'am' : 'pm',
     };
     let out = '';
@@ -1406,8 +1412,8 @@ function phpDate(fmt, d) {
     return out;
 }
 function applyTokens(s, d = new Date()) {
-    return String(s).replace(/%(DATE|TIME|TIMESTAMP|)%/g,
-        (_, t) => t ? phpDate(WEBTICK.formats[t], d) : '%');
+    return String(s).replace(/%(DATE|TIME|TIMESTAMP|UTCTIMESTAMP|)%/g,
+        (_, t) => t ? phpDate(WEBTICK.formats[t], d, t === 'UTCTIMESTAMP') : '%');
 }
 
 // ── Type selector (only when not pinned by URL) ──────────────────
@@ -1728,7 +1734,7 @@ function updatePreview() {
 
 // Live timestamp; re-render token text each second only if tokens are used
 const usesTokens = () => ['header', 'title', 'body', 'trailer', 'qrdata']
-    .some(id => /%(DATE|TIME|TIMESTAMP)%/.test(getText(id)));
+    .some(id => /%(DATE|TIME|TIMESTAMP|UTCTIMESTAMP)%/.test(getText(id)));
 $('prev-ts').textContent = fmtTs();
 setInterval(() => {
     $('prev-ts').textContent = fmtTs();

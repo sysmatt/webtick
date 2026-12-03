@@ -1,5 +1,19 @@
 <?php
-require __DIR__ . '/lib.php';
+require __DIR__ . '/lib/webtick.php';
+
+$config = webtick_load_config();
+if ($config['auth']['enabled']) {
+    require $config['auth']['simplewebauth_dir'] . '/auth.php';
+
+    // Derive a root-relative logout URL from the filesystem path the same
+    // way auth.php derives the login redirect, since simplewebauth_dir is a
+    // filesystem path and may not match the site's URL structure.
+    $docRoot = rtrim($_SERVER['DOCUMENT_ROOT'] ?? '', '/');
+    $authDirReal = realpath($config['auth']['simplewebauth_dir']);
+    $logout_url = ($authDirReal && $docRoot && str_starts_with($authDirReal, $docRoot))
+        ? str_replace($docRoot, '', $authDirReal) . '/logout.php'
+        : rtrim($config['auth']['simplewebauth_dir'], '/') . '/logout.php';
+}
 
 function h($s): string { return htmlspecialchars((string)$s, ENT_QUOTES); }
 
@@ -9,7 +23,7 @@ function h($s): string { return htmlspecialchars((string)$s, ENT_QUOTES); }
 // neither   → selector shown, default type
 $pinned = isset($_GET['type']);
 try {
-    global_config();
+    wt_config();
     $type_id = $pinned ? (string)$_GET['type'] : (string)($_GET['select'] ?? default_type_id());
     $T = load_type($type_id);
     $type_list = $pinned ? [] : list_types();
@@ -50,7 +64,7 @@ function sel($a, $b): string { return (string)$a === (string)$b ? ' selected' : 
 
 function range_input(string $k, string $ctrl_id = ''): void {
     if (mode($k) === 'hidden') return;
-    $f = FIELDS[$k]; ?>
+    $f = fields()[$k]; ?>
     <div class="size-control<?= mode($k) === 'locked' ? ' locked' : '' ?>"<?= $ctrl_id ? ' id="' . $ctrl_id . '"' : '' ?>>
       <?= mode($k) === 'locked' ? '<span class="lock" title="Set by ticket type">🔒</span>' : '' ?>
       <input type="range" id="<?= $k ?>" name="<?= $k ?>" min="<?= $f['min'] ?>" max="<?= $f['max'] ?>" value="<?= h(val($k)) ?>"<?= lock_attr($k) ?>>
@@ -61,7 +75,7 @@ function range_input(string $k, string $ctrl_id = ''): void {
 function font_select(string $k): void {
     if (mode($k) === 'hidden') return; ?>
     <select id="<?= $k ?>" name="<?= $k ?>"<?= lock_attr($k) ?>>
-      <?php foreach (FONT_LABELS as $fk => $fl): ?>
+      <?php foreach (font_labels() as $fk => $fl): ?>
       <option value="<?= h($fk) ?>"<?= sel($fk, val($k)) ?>><?= h($fl) ?></option>
       <?php endforeach; ?>
     </select>
@@ -82,7 +96,7 @@ function toggle(string $k): void {
 function text_block(string $k, string $sizeKey = '', string $ttfKey = ''): void {
     $keys = array_filter([$k, $sizeKey, $ttfKey]);
     if (!shown(...$keys)) return;
-    $isArea = FIELDS[$k]['kind'] === 'textarea'; ?>
+    $isArea = fields()[$k]['kind'] === 'textarea'; ?>
     <div class="field">
       <div class="field-label-row">
         <label for="<?= $k ?>"><?= lbl($k) ?></label>
@@ -103,7 +117,7 @@ function text_block(string $k, string $sizeKey = '', string $ttfKey = ''): void 
 <?php }
 
 // Data handed to the page's JavaScript
-$cfg = global_config();
+$cfg = wt_config();
 $js_assets = ['logo' => null, 'images' => []];
 if ($T['assets']['logo']) {
     $js_assets['logo'] = [
@@ -125,12 +139,12 @@ $WEBTICK = [
     'type'    => $T['id'],
     'fields'  => $js_fields,
     'assets'  => $js_assets,
-    'fonts'   => FONT_MAP,
-    'tool'    => $cfg['tool_python'] . ' ' . $cfg['tool_script'],
+    'fonts'   => font_map(),
+    'tool'    => $cfg['tool']['python_bin'] . ' ' . $cfg['tool']['script_path'],
     'formats' => [
-        'DATE'      => $cfg['date_format'],
-        'TIME'      => $cfg['time_format'],
-        'TIMESTAMP' => $cfg['timestamp_format'],
+        'DATE'      => $cfg['tokens']['date_format'],
+        'TIME'      => $cfg['tokens']['time_format'],
+        'TIMESTAMP' => $cfg['tokens']['timestamp_format'],
     ],
 ];
 
@@ -250,10 +264,31 @@ html, body {
     box-shadow: 0 0 6px var(--green);
 }
 
+.auth-pill {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    font-size: 12px;
+    color: var(--muted);
+}
+
+.auth-pill a {
+    color: var(--accent);
+    text-decoration: none;
+}
+
+.auth-pill a:hover {
+    text-decoration: underline;
+}
+
 /* ── Main Layout ────────────────────────────────────────────── */
 .app-main {
     display: grid;
-    grid-template-columns: 420px 1fr;
+    grid-template-columns: 480px 1fr;
     height: calc(100vh - 56px);
     overflow: hidden;
 }
@@ -347,7 +382,7 @@ html, body {
     gap: 8px;
 }
 .field-label-row label { margin: 0; }
-.field-label-row .size-control { width: 140px; flex-shrink: 0; }
+.field-label-row .size-control { width: 120px; flex-shrink: 0; }
 
 .field label {
     font-size: 12px;
@@ -483,6 +518,7 @@ input[type=number] { width: 100%; }
 
 .size-control input[type=range] {
     flex: 1;
+    min-width: 0;
     -webkit-appearance: none;
     appearance: none;
     height: 4px;
@@ -570,6 +606,7 @@ input[type=file]::file-selector-button {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 4px;
@@ -577,6 +614,12 @@ input[type=file]::file-selector-button {
     font-size: 11px;
     color: var(--text);
     font-family: 'Courier New', Courier, monospace;
+}
+.image-file-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-all;
 }
 .image-file-item button {
     background: none;
@@ -1047,6 +1090,12 @@ textarea.locked:focus {
     </div>
   </div>
   <div class="header-right">
+    <?php if ($config['auth']['enabled']): ?>
+    <div class="auth-pill">
+      <span><?= h(auth_user()) ?></span>
+      <a href="<?= h($logout_url) ?>">Sign out</a>
+    </div>
+    <?php endif; ?>
     <?php if ($pinned): ?>
     <span class="type-name"><?= h($T['label']) ?></span>
     <?php else: ?>
@@ -1187,8 +1236,8 @@ textarea.locked:focus {
             <div class="field">
               <label for="pixwidth"><?= lbl('pixwidth') ?></label>
               <select id="pixwidth" name="pixwidth"<?= lock_attr('pixwidth') ?>>
-                <?php foreach (PIXWIDTH_LABELS as $pw => $pwl): ?>
-                <option value="<?= $pw ?>"<?= sel($pw, val('pixwidth')) ?>><?= h($pwl) ?></option>
+                <?php foreach (fields()['pixwidth']['choices'] as $pw): ?>
+                <option value="<?= (int)$pw ?>"<?= sel($pw, val('pixwidth')) ?>><?= h(PIXWIDTH_LABELS[$pw] ?? ($pw . ' px')) ?></option>
                 <?php endforeach; ?>
               </select>
             </div>
@@ -1197,7 +1246,7 @@ textarea.locked:focus {
             <div class="field">
               <label for="impl"><?= lbl('impl') ?></label>
               <select id="impl" name="impl"<?= lock_attr('impl') ?>>
-                <?php foreach (ALLOWED_IMPLS as $im): ?>
+                <?php foreach (fields()['impl']['choices'] as $im): ?>
                 <option value="<?= h($im) ?>"<?= sel($im, val('impl')) ?>><?= h($im) ?></option>
                 <?php endforeach; ?>
               </select>
@@ -1416,6 +1465,7 @@ function renderImageList() {
         const item = document.createElement('div');
         item.className = 'image-file-item';
         const name = document.createElement('span');
+        name.className = 'image-file-name';
         name.textContent = f.name;
         const btn = document.createElement('button');
         btn.textContent = '✕';

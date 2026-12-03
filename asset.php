@@ -1,10 +1,15 @@
 <?php
 // Serves a logo/image that a ticket type's config names, for the live preview.
 // Only files referenced by a locked/hidden logo or images field are served.
-require __DIR__ . '/lib.php';
+require __DIR__ . '/lib/webtick.php';
+
+$config = webtick_load_config();
+if ($config['auth']['enabled']) {
+    require $config['auth']['simplewebauth_dir'] . '/auth.php';
+}
 
 try {
-    global_config();
+    wt_config();
     $type = load_type((string)($_GET['type'] ?? ''));
 } catch (ConfigError $e) {
     http_response_code(404);

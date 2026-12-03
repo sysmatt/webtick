@@ -1,6 +1,12 @@
 <?php
+require __DIR__ . '/lib/webtick.php';
+
+$config = webtick_load_config();
+if ($config['auth']['enabled']) {
+    require $config['auth']['simplewebauth_dir'] . '/auth.php';
+}
+
 header('Content-Type: application/json');
-require __DIR__ . '/lib.php';
 
 function fail(string $msg, int $code = 200): void {
     http_response_code($code);
@@ -12,7 +18,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') fail('Method not allowed', 405);
 
 // ── Load ticket type ─────────────────────────────────────────────
 try {
-    global_config();
+    wt_config();
     $type = load_type((string)($_POST['type'] ?? ''));
 } catch (ConfigError $e) {
     fail($e->getMessage());
@@ -20,7 +26,7 @@ try {
 
 // ── Resolve values: locked/hidden come from config, editable from POST ──
 $v = [];
-foreach (FIELDS as $key => $def) {
+foreach (fields() as $key => $def) {
     $f = $type['fields'][$key];
     if ($def['kind'] === 'file' || $def['kind'] === 'files') continue;   // handled below
     if ($f['mode'] !== 'editable') {

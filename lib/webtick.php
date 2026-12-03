@@ -1,101 +1,53 @@
 <?php
 // ─────────────────────────────────────────────────────────────────
-// WebTick shared library: global config, field registry, ticket
-// types, token substitution and command building.
+// WebTick shared library: field registry, ticket types, token
+// substitution and command building. Install-wide settings come from
+// webtick.ini via lib/config.php.
 // Used by index.php, print.php and asset.php.
 // ─────────────────────────────────────────────────────────────────
 
-// Whitelisted TTF font paths — no arbitrary user-supplied paths
-const FONT_MAP = [
-    ''                      => '',
-    'liberation-sans'       => '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
-    'liberation-sans-bold'  => '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf',
-    'liberation-sans-italic'=> '/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf',
-    'liberation-mono'       => '/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf',
-    'liberation-mono-bold'  => '/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf',
-    'liberation-serif'      => '/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf',
-    'liberation-serif-bold' => '/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf',
-    'ubuntu'                => '/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf',
-    'ubuntu-bold'           => '/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf',
-    'ubuntu-mono'           => '/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf',
-];
-
-const FONT_LABELS = [
-    ''                      => '— Native ESC/POS —',
-    'liberation-sans'       => 'Liberation Sans',
-    'liberation-sans-bold'  => 'Liberation Sans Bold',
-    'liberation-sans-italic'=> 'Liberation Sans Italic',
-    'liberation-mono'       => 'Liberation Mono',
-    'liberation-mono-bold'  => 'Liberation Mono Bold',
-    'liberation-serif'      => 'Liberation Serif',
-    'liberation-serif-bold' => 'Liberation Serif Bold',
-    'ubuntu'                => 'Ubuntu',
-    'ubuntu-bold'           => 'Ubuntu Bold',
-    'ubuntu-mono'           => 'Ubuntu Mono',
-];
+require_once __DIR__ . '/config.php';
 
 const PIXWIDTH_LABELS = [
-    576 => '576 px (CT-S310 / 80 mm)',
     384 => '384 px (58 mm generic)',
+    576 => '576 px (CT-S310 / 80 mm)',
     832 => '832 px (4-inch)',
 ];
-
-const ALLOWED_IMPLS = ['bitImageRaster', 'graphics', 'bitImageColumn'];
 
 const MODES = ['editable', 'locked', 'hidden'];
 
 const ALLOWED_IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'];
-
-// Field registry. Keys are the form/POST names.
-// kind: text | textarea | range | font | select | check | dest | file | files
-const FIELDS = [
-    'header'          => ['kind' => 'text',     'default' => '',  'label' => 'Header', 'placeholder' => 'Optional — e.g. ACME CORP'],
-    'hsize'           => ['kind' => 'range',    'default' => 4,   'min' => 1,  'max' => 60],
-    'headerttf'       => ['kind' => 'font',     'default' => ''],
-    'title'           => ['kind' => 'text',     'default' => '',  'label' => 'Title', 'placeholder' => 'Ticket'],
-    'tsize'           => ['kind' => 'range',    'default' => 2,   'min' => 1,  'max' => 60],
-    'titlettf'        => ['kind' => 'font',     'default' => ''],
-    'body'            => ['kind' => 'textarea', 'default' => '',  'label' => 'Body', 'placeholder' => 'Body text (each line printed separately)…'],
-    'size'            => ['kind' => 'range',    'default' => 1,   'min' => 1,  'max' => 60],
-    'bodyttf'         => ['kind' => 'font',     'default' => ''],
-    'trailer'         => ['kind' => 'text',     'default' => '',  'label' => 'Trailer', 'placeholder' => 'Footer note'],
-    'qrdata'          => ['kind' => 'text',     'default' => '',  'label' => 'QR Code Data', 'placeholder' => 'URL or text'],
-    'qrsize'          => ['kind' => 'range',    'default' => 6,   'min' => 1,  'max' => 16],
-    'logo'            => ['kind' => 'file',     'default' => '',  'label' => 'Logo Image'],
-    'logosize'        => ['kind' => 'range',    'default' => 300, 'min' => 16, 'max' => 832],
-    'images'          => ['kind' => 'files',    'default' => [],  'label' => 'Images (--image)'],
-    'imagesep'        => ['kind' => 'check',    'default' => false, 'label' => '--imagesep'],
-    'imagename'       => ['kind' => 'check',    'default' => false, 'label' => '--imagename'],
-    'center'          => ['kind' => 'check',    'default' => false, 'label' => 'Center-align text'],
-    'new_text_render' => ['kind' => 'check',    'default' => false, 'label' => 'Use new TTF renderer (Pillow textbbox)'],
-    'dest'            => ['kind' => 'dest',     'default' => '',  'label' => 'Printer Destination'],
-    'pixwidth'        => ['kind' => 'select',   'default' => 576, 'label' => 'Pixel Width', 'choices' => [576, 384, 832]],
-    'impl'            => ['kind' => 'select',   'default' => 'bitImageRaster', 'label' => 'Graphics Impl', 'choices' => ALLOWED_IMPLS],
-    'landscape'       => ['kind' => 'check',    'default' => false, 'label' => 'Landscape / banner mode (alpha)'],
-    'cut'             => ['kind' => 'check',    'default' => true,  'label' => 'Cut paper'],
-    'beep'            => ['kind' => 'check',    'default' => false, 'label' => 'Beep'],
-    'eject'           => ['kind' => 'range',    'default' => 3,   'min' => 0,  'max' => 20, 'label' => 'Eject Lines (paper advance after cut)'],
-];
 
 // Text fields that get %DATE% / %TIME% / %TIMESTAMP% substitution
 const TOKEN_FIELDS = ['header', 'title', 'body', 'trailer', 'qrdata'];
 
 class ConfigError extends Exception {}
 
-// ── Global config ────────────────────────────────────────────────
+// ── Global config (webtick.ini) ──────────────────────────────────
 
-function config_dir(): string {
-    static $dir = null;
-    if ($dir !== null) return $dir;
-    $env = getenv('WEBTICK_CONFIG');
-    if ($env !== false && $env !== '') {
-        $dir = rtrim($env, '/');
-    } elseif (is_dir('/etc/webtick')) {
-        $dir = '/etc/webtick';
+function wt_config(): array {
+    static $cfg = null;
+    if ($cfg !== null) return $cfg;
+    $c = webtick_load_config();
+    $tz = $c['tokens']['timezone'];
+    if ($tz !== '') {
+        if (!@date_default_timezone_set($tz)) {
+            throw new ConfigError("Invalid [tokens] timezone '$tz' in webtick.ini");
+        }
     } else {
-        $dir = __DIR__ . '/config';
+        // Use the system timezone (PHP itself usually defaults to UTC)
+        $tz = trim((string)@file_get_contents('/etc/timezone'));
+        if ($tz === '' && is_link('/etc/localtime')) {
+            $tz = preg_replace('#^.*/zoneinfo/#', '', (string)readlink('/etc/localtime'));
+        }
+        if ($tz !== '') @date_default_timezone_set($tz);
     }
-    return $dir;
+    return $cfg = $c;
+}
+
+// Directory holding types/<id>.json and assets ([types] config_dir)
+function config_dir(): string {
+    return rtrim(wt_config()['types']['config_dir'], '/');
 }
 
 function read_json_file(string $path): array {
@@ -108,40 +60,75 @@ function read_json_file(string $path): array {
     return $data;
 }
 
-function global_config(): array {
-    static $cfg = null;
-    if ($cfg !== null) return $cfg;
-    $cfg = [
-        'tool_python'      => '/usr/bin/python3',
-        'tool_script'      => '/opt/sage/local/platform/scripts/sysmatt.escpos.ticket.print',
-        'default_type'     => '',
-        'default_printer'  => '',
-        'timezone'         => '',
-        'date_format'      => 'Y-m-d',
-        'time_format'      => 'H:i:s',
-        'timestamp_format' => 'Y-m-d H:i:s',
+// ── Fonts ([fonts] in webtick.ini; '' = native ESC/POS) ──────────
+
+function font_map(): array {
+    return ['' => ''] + wt_config()['fonts'];
+}
+
+function font_labels(): array {
+    $labels = ['' => '— Native ESC/POS —'];
+    foreach (wt_config()['fonts'] as $k => $path) {
+        $labels[$k] = ucwords(str_replace('-', ' ', $k));
+    }
+    return $labels;
+}
+
+// ── Field registry ───────────────────────────────────────────────
+// Keys are the form/POST names. Defaults, limits and choices come from
+// webtick.ini where it has a setting for them.
+// kind: text | textarea | range | font | select | check | dest | file | files
+
+function fields(): array {
+    static $f = null;
+    if ($f !== null) return $f;
+    $c  = wt_config();
+    $fs = $c['font_sizes'];
+    $pr = $c['printer'];
+
+    $font_default = function (string $k) use ($c): string {
+        $v = (string)($c['font_defaults'][$k] ?? '');
+        return array_key_exists($v, font_map()) ? $v : '';
+    };
+    $size = function (string $k) use ($fs): array {
+        $min = (int)$fs[$k]['min'];
+        $max = max($min, (int)$fs[$k]['max']);
+        return ['kind' => 'range', 'min' => $min, 'max' => $max,
+                'default' => max($min, min($max, (int)$fs[$k]['default']))];
+    };
+    $widths = array_values(array_map('intval', (array)$pr['widths'])) ?: [576];
+    $impls  = array_values(array_map('strval', (array)$pr['impls'])) ?: ['bitImageRaster'];
+    $width_default = in_array((int)$pr['default_width'], $widths, true) ? (int)$pr['default_width'] : $widths[0];
+    $impl_default  = in_array((string)$pr['default_impl'], $impls, true) ? (string)$pr['default_impl'] : $impls[0];
+
+    return $f = [
+        'header'          => ['kind' => 'text',     'default' => '',  'label' => 'Header', 'placeholder' => 'Optional — e.g. ACME CORP'],
+        'hsize'           => $size('header'),
+        'headerttf'       => ['kind' => 'font',     'default' => $font_default('header')],
+        'title'           => ['kind' => 'text',     'default' => '',  'label' => 'Title', 'placeholder' => 'Ticket'],
+        'tsize'           => $size('title'),
+        'titlettf'        => ['kind' => 'font',     'default' => $font_default('title')],
+        'body'            => ['kind' => 'textarea', 'default' => '',  'label' => 'Body', 'placeholder' => 'Body text (each line printed separately)…'],
+        'size'            => $size('body'),
+        'bodyttf'         => ['kind' => 'font',     'default' => $font_default('body')],
+        'trailer'         => ['kind' => 'text',     'default' => '',  'label' => 'Trailer', 'placeholder' => 'Footer note'],
+        'qrdata'          => ['kind' => 'text',     'default' => '',  'label' => 'QR Code Data', 'placeholder' => 'URL or text'],
+        'qrsize'          => ['kind' => 'range',    'default' => 6,   'min' => 1,  'max' => 16],
+        'logo'            => ['kind' => 'file',     'default' => '',  'label' => 'Logo Image'],
+        'logosize'        => ['kind' => 'range',    'default' => 300, 'min' => 16, 'max' => max($widths)],
+        'images'          => ['kind' => 'files',    'default' => [],  'label' => 'Images (--image)'],
+        'imagesep'        => ['kind' => 'check',    'default' => false, 'label' => '--imagesep'],
+        'imagename'       => ['kind' => 'check',    'default' => false, 'label' => '--imagename'],
+        'center'          => ['kind' => 'check',    'default' => false, 'label' => 'Center-align text'],
+        'new_text_render' => ['kind' => 'check',    'default' => (bool)$c['rendering']['new_text_render'], 'label' => 'Use new TTF renderer (Pillow textbbox)'],
+        'dest'            => ['kind' => 'dest',     'default' => '',  'label' => 'Printer Destination'],
+        'pixwidth'        => ['kind' => 'select',   'default' => $width_default, 'label' => 'Pixel Width', 'choices' => $widths],
+        'impl'            => ['kind' => 'select',   'default' => $impl_default,  'label' => 'Graphics Impl', 'choices' => $impls],
+        'landscape'       => ['kind' => 'check',    'default' => false, 'label' => 'Landscape / banner mode (alpha)'],
+        'cut'             => ['kind' => 'check',    'default' => (bool)$pr['default_cut'],  'label' => 'Cut paper'],
+        'beep'            => ['kind' => 'check',    'default' => (bool)$pr['default_beep'], 'label' => 'Beep'],
+        'eject'           => ['kind' => 'range',    'default' => 3,   'min' => 0,  'max' => 20, 'label' => 'Eject Lines (paper advance after cut)'],
     ];
-    $path = config_dir() . '/webtick.json';
-    if (is_file($path)) {
-        foreach (read_json_file($path) as $k => $v) {
-            if (!array_key_exists($k, $cfg)) throw new ConfigError("Unknown key '$k' in $path");
-            if (!is_string($v)) throw new ConfigError("Key '$k' in $path must be a string");
-            $cfg[$k] = $v;
-        }
-    }
-    if ($cfg['timezone'] !== '') {
-        if (!@date_default_timezone_set($cfg['timezone'])) {
-            throw new ConfigError("Invalid timezone '{$cfg['timezone']}' in $path");
-        }
-    } else {
-        // Use the system timezone (PHP itself usually defaults to UTC)
-        $tz = trim((string)@file_get_contents('/etc/timezone'));
-        if ($tz === '' && is_link('/etc/localtime')) {
-            $tz = preg_replace('#^.*/zoneinfo/#', '', (string)readlink('/etc/localtime'));
-        }
-        if ($tz !== '') @date_default_timezone_set($tz);
-    }
-    return $cfg;
 }
 
 // ── Printers ─────────────────────────────────────────────────────
@@ -157,14 +144,17 @@ function list_printers(): array {
     return $printers;
 }
 
+// [printer] default_queue if CUPS has it, else the first "citizen" queue,
+// else the first queue. If lpstat lists nothing, default_queue as-is.
 function default_printer(): string {
-    $cfg = global_config();
-    if ($cfg['default_printer'] !== '') return $cfg['default_printer'];
+    $queue = (string)wt_config()['printer']['default_queue'];
     $printers = list_printers();
+    if (!$printers) return valid_dest($queue) ? $queue : 'citizen-raw';
+    if (in_array($queue, $printers, true)) return $queue;
     foreach ($printers as $p) {
         if (stripos($p, 'citizen') !== false) return $p;
     }
-    return $printers[0] ?? 'citizen-raw';
+    return $printers[0];
 }
 
 function valid_dest(string $d): bool {
@@ -176,7 +166,7 @@ function valid_dest(string $d): bool {
 // Normalize a scalar field value (from config or POST) to its canonical form.
 // Returns null if the value is not acceptable.
 function sanitize_value(string $key, $raw) {
-    $f = FIELDS[$key];
+    $f = fields()[$key];
     switch ($f['kind']) {
         case 'text':
             return is_scalar($raw) ? trim((string)$raw) : null;
@@ -186,7 +176,7 @@ function sanitize_value(string $key, $raw) {
             if (!is_numeric($raw)) return null;
             return max($f['min'], min($f['max'], (int)$raw));
         case 'font':
-            return (is_string($raw) && array_key_exists($raw, FONT_MAP)) ? $raw : null;
+            return (is_string($raw) && array_key_exists($raw, font_map())) ? $raw : null;
         case 'select':
             foreach ($f['choices'] as $c) {
                 if ((string)$c === (string)$raw) return $c;
@@ -240,9 +230,9 @@ function list_types(): array {
 }
 
 function default_type_id(): string {
-    $cfg = global_config();
+    $want = wt_config()['types']['default_type'];
     $types = list_types();
-    if ($cfg['default_type'] !== '' && isset($types[$cfg['default_type']])) return $cfg['default_type'];
+    if ($want !== '' && isset($types[$want])) return $want;
     if (isset($types['custom'])) return 'custom';
     return array_key_first($types);
 }
@@ -284,10 +274,10 @@ function load_type(string $id): array {
     $cfg_fields = $data['fields'] ?? [];
     if (!is_array($cfg_fields)) throw new ConfigError("$where: 'fields' must be an object");
     foreach (array_keys($cfg_fields) as $k) {
-        if (!isset(FIELDS[$k])) throw new ConfigError("$where: unknown field '$k'");
+        if (!isset(fields()[$k])) throw new ConfigError("$where: unknown field '$k'");
     }
 
-    foreach (FIELDS as $key => $def) {
+    foreach (fields() as $key => $def) {
         $c = $cfg_fields[$key] ?? [];
         if (!is_array($c)) throw new ConfigError("$where: field '$key' must be an object");
         foreach (array_keys($c) as $ck) {
@@ -342,7 +332,7 @@ function load_type(string $id): array {
 
 // %DATE% %TIME% %TIMESTAMP% are replaced; %% gives a literal %.
 function apply_tokens(string $s, ?int $now = null): string {
-    $cfg = global_config();
+    $cfg = wt_config()['tokens'];
     $now = $now ?? time();
     return preg_replace_callback('/%(DATE|TIME|TIMESTAMP|)%/', function ($m) use ($cfg, $now) {
         switch ($m[1]) {
@@ -358,13 +348,14 @@ function apply_tokens(string $s, ?int $now = null): string {
 
 // $v: field key => final value (logo = path or '', images = list of paths)
 function build_command(array $v): string {
-    $cfg = global_config();
-    $bodyttf   = FONT_MAP[$v['bodyttf']];
-    $headerttf = FONT_MAP[$v['headerttf']];
-    $titlettf  = FONT_MAP[$v['titlettf']];
+    $tool  = wt_config()['tool'];
+    $fonts = font_map();
+    $bodyttf   = $fonts[$v['bodyttf']];
+    $headerttf = $fonts[$v['headerttf']];
+    $titlettf  = $fonts[$v['titlettf']];
     $title     = $v['title'] !== '' ? $v['title'] : 'Ticket';
 
-    $cmd  = escapeshellarg($cfg['tool_python']) . ' ' . escapeshellarg($cfg['tool_script']);
+    $cmd  = escapeshellarg($tool['python_bin']) . ' ' . escapeshellarg($tool['script_path']);
     $cmd .= ' -d ' . escapeshellarg($v['dest']);
     if ($bodyttf   !== '') $cmd .= ' -S '      . (int)$v['size'];
     if ($titlettf  !== '') $cmd .= ' -T '      . (int)$v['tsize'];
